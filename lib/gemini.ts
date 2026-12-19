@@ -7,6 +7,7 @@ import {
   FACTORES,
   LIMITES,
   esquemaMensajeEntrante,
+  recortarCita,
   type MensajeEntrante,
 } from "@/contratos/tipos";
 import type { TarjetaResumen } from "@/lib/tarjetas";
@@ -54,14 +55,15 @@ const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Llama a Gemini pidiendo JSON con el esquema dado y valida la respuesta con el mismo esquema Zod.
- * Todo (intentos incluidos) cabe en LIMITES.geminiTimeoutMs.
+ * Todo (intentos incluidos) cabe en `tiempoMs`.
  */
 async function generarJson<S extends z.ZodType>(
   esquema: S,
   partes: { text?: string; inlineData?: { mimeType: string; data: string } }[],
   instruccionSistema?: string,
+  tiempoMs: number = LIMITES.geminiTimeoutMs,
 ): Promise<z.infer<S>> {
-  const limite = Date.now() + LIMITES.geminiTimeoutMs;
+  const limite = Date.now() + tiempoMs;
   for (let intento = 1; ; intento++) {
     try {
       const r = await ai().models.generateContent({
@@ -89,16 +91,29 @@ async function generarJson<S extends z.ZodType>(
  * ==================================================================== */
 const PROMPT_BOLETIN = `Eres un extractor de datos. NO opinas ni recomiendas.
 Del boletín agrometeorológico adjunto, extrae SOLO la información de la zona que incluye a Oruro (Altiplano Central).
-- fenomeno: la amenaza principal para esa zona entre helada, nevada, sequia o ninguno.
-- cita_evento: copia LITERAL (máximo 200 caracteres) de la frase que describe el evento para esa zona.
-- cita_riesgo: copia LITERAL (máximo 200 caracteres) de la frase de riesgo que menciona la HELADA
-  (por ejemplo "Riesgo ... por helada ..."). En la tabla de riesgos cada fila trata una amenaza distinta:
-  ignora las filas de riesgo por viento, erosión, deshidratación o granizo si no nombran la helada.
-- riesgo_helada: el nivel que aparece DENTRO de cita_riesgo (debe coincidir con ella). Si la cita da un rango
-  como "MEDIO A ALTO", usa el valor superior ("alto"). Si no hay frase de riesgo por helada, null.
+NO uses los eventos ni los riesgos de las filas de Altiplano Norte o Altiplano Sur si tienen su propia fila.
+- fenomeno: la amenaza principal para esa zona entre helada, nevada, sequia o ninguno. El déficit hídrico y la falta
+  severa de lluvia son "sequia". Si hay más de una, elige la de mayor nivel de riesgo.
+- cita_evento: copia LITERAL (máximo 200 caracteres) de la frase que describe ESE fenómeno para esa zona.
+- cita_riesgo: copia LITERAL (máximo 200 caracteres) del texto de riesgo de ESE fenómeno para esa zona, empezando por
+  el nivel (por ejemplo "Riesgo MEDIO por helada ..." o "MEDIO - ALTO Marchitez y pérdida de plántulas ... por balance
+  hídrico negativo"). Ignora las frases de otras amenazas (viento, erosión, granizo). Si el texto no trae nivel, null.
+- riesgo: el nivel que aparece DENTRO de cita_riesgo (debe coincidir con ella). Si la cita da un rango
+  como "MEDIO A ALTO" o "MEDIO - ALTO", usa el valor superior ("alto"). Si no hay nivel para ese fenómeno, null.
 - temp_minima_c: la mínima indicada para esa zona o sus estaciones (no la de toda la macrorregión).
 - nivel_senamhi: solo si el boletín usa explícitamente alerta amarilla, naranja o roja; si no, null.
 - Fechas en formato AAAA-MM-DD.`;
+
+/**
+ * Lo que se le pide a Gemini: AvisoGemini sin el campo antiguo y con citas sin tope de largo.
+ * El tope lo aplica el código (recortarCita): una cita larga no puede tumbar la lectura del boletín.
+ */
+const ExtraccionBoletin = AvisoGemini.omit({ riesgo_helada: true }).extend({
+  cita_evento: z.string().nullable(),
+  cita_riesgo: z.string().nullable(),
+});
+/** Leer un PDF tarda más que interpretar un mensaje y nadie espera la respuesta en un chat. */
+const TIMEOUT_BOLETIN_MS = 30_000;
 
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 
@@ -116,10 +131,11 @@ export async function extraerAviso(pdf: Uint8Array): Promise<Resultado<AvisoGemi
     throw new GeminiNoDisponible("DEMO_FIXTURES=on y no hay fixture para este PDF");
   }
   try {
-    const datos = await generarJson(AvisoGemini, [
+    const crudo = await generarJson(ExtraccionBoletin, [
       { inlineData: { mimeType: "application/pdf", data: Buffer.from(pdf).toString("base64") } },
       { text: PROMPT_BOLETIN },
-    ]);
+    ], undefined, TIMEOUT_BOLETIN_MS);
+    const datos = AvisoGemini.parse({ ...crudo, cita_evento: recortarCita(crudo.cita_evento), cita_riesgo: recortarCita(crudo.cita_riesgo) });
     return { datos, origen: "gemini", ms: Date.now() - t0 };
   } catch (e) {
     const f = modo === "auto" ? fixtureBoletin(pdf) : null;

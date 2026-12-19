@@ -1,4 +1,6 @@
-# Revisión periódica del boletín del Senamhi (cada 30 min).
+# Respaldo de la revisión del boletín del Senamhi.
+# GitHub NO garantiza los horarios: entre el 22/11 y el 18/12 pasaron, en la mediana, 8,7 h entre revisiones.
+# La revisión cada 30 min la hace Supabase (contratos/migraciones/2026-12-18_v0.5.sql, parte 4).
 # El plan gratuito de Vercel solo permite un cron diario; este workflow llama a la misma ruta protegida.
 # Requiere el secreto del repositorio CRON_SECRET (o SECRET_CRON), con el mismo valor que CRON_SECRET en Vercel.
 # Para pausarlo (por ejemplo, durante una demo): gh workflow disable "Revisar boletín del Senamhi"
@@ -6,7 +8,7 @@ name: Revisar boletín del Senamhi
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "7,37 * * * *" # fuera de la hora en punto, cuando GitHub tiene más carga
   workflow_dispatch:
 
 permissions:

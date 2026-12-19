@@ -1,4 +1,13 @@
-# Contratos v0.4 — PACHA (dom 22 nov 2026; v0.4 = tarjetas completas, ver "Cambios v0.4")
+# Contratos v0.5 — PACHA (vie 18 dic 2026; v0.4 = tarjetas completas, ver "Cambios v0.4")
+
+## Cambios v0.5 (correcciones antes del uso real)
+- **Alertas de cualquier fenómeno:** `decidirAlerta` alerta con riesgo `medio`/`alto` de helada, nevada **o sequía**. `riesgoDesdeCita(cita, fenomeno)` lee también el formato de diciembre («MEDIO - ALTO • …»).
+- **`AvisoGemini.riesgo`** reemplaza a `riesgo_helada`, que se conserva solo para leer boletines guardados antes.
+- **Citas largas:** `recortarCita` las corta a 200 caracteres en una palabra completa, con «…».
+- **Prioridad:** los días sin agua o forraje siguen contando desde el reporte (`diasSinRecursoHoy`, `prioridadReporte`). Pesos y topes no cambian.
+- **Entrega «No llegó»:** el reporte vuelve de `atendido` a `confirmado`.
+- **Boletín:** pasa a `procesado` solo cuando terminó todo; si falla queda en `error` y se reintenta.
+- **Base:** tabla `heartbeats` y columnas `provider_message_id`, `delivered_at` y `read_at` en `alert_deliveries`. Migración: `migraciones/2026-12-18_v0.5.sql`.
 
 Archivos: `schema.sql` (tablas), `storage.sql` (buckets), `tipos.ts` (Zod v4: mensaje entrante, aviso, tarjeta, bot, plantilla de alerta, menú) y `prioridad.ts` (fórmula y prioridad por comunidad). La versión anterior está en `v0.1/`.
 Cambios a estos archivos solo con aviso en el grupo y una línea en `decisiones.md`.
@@ -30,7 +39,7 @@ Cambios a estos archivos solo con aviso en el grupo y una línea en `decisiones.
 - **Etiquetas públicas:** "Verificada contra fuente" o "Revisada por …".
 - **Ejemplos:** toda comunidad, entrega o boletín de demo lleva `is_example = true` y se muestra como "EJEMPLO". El boletín del 14–23 nov 2026 es **real** (`is_example = false`).
 - **Mensaje de alerta:** lo arma el código con plantilla (`construirMensajeAlerta`), usando las **palabras del boletín** (zona, `cita_evento` y `cita_riesgo`, literales). Sin `cita_evento` no hay alerta.
-- **Decisión de alertar:** la toma el código (`decidirAlerta`): alerta con nivel del Senamhi o con riesgo de helada `medio`/`alto`. Siempre pasa por aprobación humana.
+- **Decisión de alertar:** la toma el código (`decidirAlerta`): alerta con nivel del Senamhi o con riesgo `medio`/`alto` del fenómeno (helada, nevada o sequía). Siempre pasa por aprobación humana.
 - **Tarjeta de cada alerta:** regla fija `{amenaza}-antes_familia-01`. Si no está en estado enviable, la alerta no se puede aprobar.
 - **Lo que hace Gemini:** solo extrae datos y elige ids de una **lista cerrada** (tarjetas `verificada` o `revisada`).
 - **Menú:** fijo y sin IA (`MENU` en `tipos.ts`).

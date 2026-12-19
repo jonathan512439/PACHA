@@ -2,7 +2,7 @@
 // `npm run seed:demo` (tsx, fuera de Next) y la acción del panel (dentro de Next con lib/supabase.ts).
 // Todo lo que crea es EJEMPLO. Nunca borra suscriptores ni tarjetas.
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { prioridad, urgencia } from "@/contratos/prioridad";
+import { prioridadReporte, urgencia } from "@/contratos/prioridad";
 
 /** UUID fijos: si alguien ya se registró en una comunidad, reiniciar no rompe su suscripción. */
 const id = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -65,15 +65,20 @@ export async function reiniciarDemo(db: SupabaseClient, fotos: FotosEjemplo = {}
   let nEntrega = 0;
   for (const r of REPORTES_EJEMPLO) {
     const c = COMUNIDADES_EJEMPLO[r.com - 1];
-    const res = prioridad({ diasSinRecurso: r.dias, familias: r.familias ?? c.families, animales: r.animales ?? c.animals, horasDesdeReporte: 0 });
+    const creado = hace(r.horas);
+    // Igual que el bot: se guarda la prioridad del momento de confirmar; las páginas la recalculan al leer.
+    const res = prioridadReporte({ id: "", type: r.type, status: "confirmado", createdAt: new Date(creado), confirmedAt: new Date(creado),
+      diasSinRecurso: r.dias, familias: r.familias, animales: r.animales }, c, new Date(creado));
+    // Una entrega que no llegó no atiende el reporte: sigue confirmado (igual que confirmarEntrega).
+    const atendido = !!r.entrega && r.entrega.llego !== false;
     const ins = await db.from("reports").insert({
-      community_id: c.id, type: r.type, status: r.entrega ? "atendido" : "confirmado",
+      community_id: c.id, type: r.type, status: atendido ? "atendido" : "confirmado",
       payload: { tipo_reporte: r.type, comunidad_mencionada: null, dias_sin_recurso: r.dias, familias_afectadas: r.familias,
         animales_afectados: r.animales, factor: r.factor, idioma: "es", ejemplo: true },
       transcript: r.texto, confidence: 0.9, factor: r.factor,
       priority_score: res.score, priority_breakdown: { ...res, urgencia: urgencia(res.score) },
-      confirmed_at: hace(r.horas), created_at: hace(r.horas), updated_by: "EJEMPLO",
-      ...(r.entrega ? { attended_at: hace(r.horas - 6) } : {}),
+      confirmed_at: creado, created_at: creado, updated_by: "EJEMPLO",
+      ...(atendido ? { attended_at: hace(r.horas - 6) } : {}),
     }).select("id").single();
     if (ins.error) throw new Error(`reports: ${ins.error.message}`);
 

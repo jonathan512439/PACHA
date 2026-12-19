@@ -87,10 +87,10 @@ export async function actualizarSuscriptor(id: string, cambios: Partial<Omit<Sus
   falla("actualizar suscriptor", error);
 }
 
-/** Comunidades para la lista de registro (máximo 10: límite de las listas de WhatsApp). */
+/** Todas las comunidades, por nombre (las de prueba al final). La lista del bot las muestra por páginas. */
 export async function comunidades(): Promise<Comunidad[]> {
   const { data, error } = await db()
-    .from("communities").select("id, name, families, animals, is_test").order("is_test").order("name").limit(10);
+    .from("communities").select("id, name, families, animals, is_test").order("is_test").order("name").limit(1000);
   falla("leer comunidades", error);
   return (data ?? []) as Comunidad[];
 }
@@ -156,13 +156,27 @@ export async function guardarAudioReporte(subscriberId: string, mensajeId: strin
   return ruta;
 }
 
-/** Confirmación de entrega por la comunidad. Solo si la entrega es de SU comunidad y aún no respondió. */
-export async function confirmarEntrega(id: string, communityId: string, llego: boolean): Promise<boolean> {
+/**
+ * Confirmación de entrega por la comunidad. Solo si la entrega es de SU comunidad y aún no respondió.
+ * Si no llegó, y ninguna otra entrega de ese reporte llegó ni está en espera, el reporte deja de estar
+ * "atendido" y vuelve a contar para la prioridad (`reabierto`): la ayuda que no llegó no atiende a nadie.
+ */
+export async function confirmarEntrega(id: string, communityId: string, llego: boolean): Promise<{ ok: boolean; reabierto: boolean }> {
   const { data, error } = await db()
     .from("deliveries").update({ confirmed_by_community: llego, confirmed_at: new Date().toISOString() })
-    .eq("id", id).eq("community_id", communityId).is("confirmed_by_community", null).select("id");
+    .eq("id", id).eq("community_id", communityId).is("confirmed_by_community", null).select("id, report_id");
   falla("confirmar entrega", error);
-  return (data ?? []).length > 0;
+  const entrega = data?.[0] as { id: string; report_id: string | null } | undefined;
+  if (!entrega) return { ok: false, reabierto: false };
+  if (llego || !entrega.report_id) return { ok: true, reabierto: false };
+
+  const otras = await db().from("deliveries").select("confirmed_by_community").eq("report_id", entrega.report_id);
+  falla("leer entregas del reporte", otras.error);
+  if ((otras.data ?? []).some((d) => d.confirmed_by_community !== false)) return { ok: true, reabierto: false };
+  const rep = await db().from("reports").update({ status: "confirmado", attended_at: null })
+    .eq("id", entrega.report_id).eq("status", "atendido").select("id");
+  falla("reabrir reporte", rep.error);
+  return { ok: true, reabierto: (rep.data ?? []).length > 0 };
 }
 
 export type MiReporte = {

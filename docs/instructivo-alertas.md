@@ -5,7 +5,7 @@
 ## 1. Cómo entran los avisos
 | Origen | Cómo llega | Qué hace el sistema |
 |---|---|---|
-| **Boletín agrometeorológico decenal** del Senamhi (Altiplano) | Se revisa **cada 30 min** (GitHub Actions), una vez al día por Vercel, o con **«Buscar boletín ahora»** en el panel | Descarga el PDF, Gemini extrae zona, fechas, fenómeno y citas literales, el código decide si corresponde alertar y crea la alerta en **borrador**. Avisa a la técnica por Telegram |
+| **Boletín agrometeorológico decenal** del Senamhi (Altiplano) | Se revisa **cada 30 min** (Supabase, una vez aplicada la parte 4 de `contratos/migraciones/2026-12-18_v0.5.sql`), una vez al día por Vercel, con GitHub Actions de respaldo (sin horario garantizado), o con **«Buscar boletín ahora»** en el panel | Descarga el PDF, Gemini extrae zona, fechas, fenómeno y citas literales, el código decide si corresponde alertar y crea la alerta en **borrador**. Avisa a la técnica por Telegram |
 | **Comunicado de última hora** (alerta de color del Senamhi) | La técnica lo carga en **Ingresar › Alertas › Comunicado de última hora** | Crea la alerta en **borrador** con el texto y el enlace oficiales, sin IA |
 
 **Nada se envía sin que una persona apruebe.**
@@ -30,7 +30,7 @@
 3. **Emergencia simulada:** «Comunicado de última hora» con **Simulacro** → **Aprobar** → **Enviar**.
 4. **Respuesta de la comunidad:** un audio («se nos heló la papa…»), confirmar con **Sí**. El mapa cambia.
 
-**Revisión automática y demo:** después de Reiniciar demo, la revisión automática vuelve a encontrar el boletín real en menos de 30 minutos. Para pulsar «Buscar boletín ahora» en vivo, pausa antes el workflow en GitHub (**Actions › «Revisar boletín del Senamhi» › Disable workflow**) y reactívalo después.
+**Revisión automática y demo:** después de Reiniciar demo, la revisión automática vuelve a encontrar el boletín real en menos de 30 minutos. Para pulsar «Buscar boletín ahora» en vivo, pausa antes el workflow en GitHub (**Actions › «Revisar boletín del Senamhi» › Disable workflow**) y la tarea de Supabase (`select cron.unschedule('pacha-revisar-senamhi');`), y reactívalos después.
 
 ## 5. Reiniciar demo
 | Borra | Conserva |

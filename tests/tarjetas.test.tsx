@@ -132,7 +132,7 @@ describe("regla de publicación (DEMO_PERMITIR_BORRADOR)", () => {
   it("el mensaje de alerta con una tarjeta en borrador lleva la etiqueta", () => {
     const aviso: AvisoGemini = {
       encontrado: true, zona: "Altiplano Central", estacion: "Oruro", periodo_inicio: "2026-11-14", periodo_fin: "2026-11-23",
-      fenomeno: "helada", temp_minima_c: 1, cita_evento: "texto", cita_riesgo: null, riesgo_helada: "medio",
+      fenomeno: "helada", temp_minima_c: 1, cita_evento: "texto", cita_riesgo: null, riesgo: null, riesgo_helada: "medio",
       nivel_senamhi: null, confianza: 0.9,
     };
     const msg = construirMensajeAlerta({ aviso, tarjeta: { ...porId("helada-antes_familia-01"), status: "borrador" }, boletinEsEjemplo: false });

@@ -20,7 +20,7 @@ export function nivelBanda(a: { risk_level: string | null; senamhi_level?: strin
  */
 export function citaLegible(cita: string): string {
   const t = cita.trim();
-  if (t.length < 190 || /[.!?;:)»"”]$/.test(t)) return t;
+  if (t.length < 190 || /[.!?;:)»"”…]$/.test(t)) return t;
   const corte = t.lastIndexOf(" ");
   return `${(corte > 0 ? t.slice(0, corte) : t).replace(/[\s,;:]+$/, "")}…`;
 }

@@ -4,6 +4,7 @@ import { db } from "@/lib/supabase";
 import { idTarjetaPorFactor } from "@/lib/bot/datos";
 import { salidaTarjeta } from "@/lib/tarjetas";
 import { CanalSinEnvio, enviarPorCanal } from "@/lib/canales/enviar";
+import { diasSinRecursoHoy } from "@/contratos/prioridad";
 import { agruparProblemas, type FilaReporteProblema, type Problema } from "@/lib/problemas-agrupar";
 
 /*
@@ -23,20 +24,21 @@ export type ProblemaPanel = Problema & {
 };
 
 type Fila = {
-  community_id: string; factor: string | null; confirmed_at: string | null; created_at: string;
+  community_id: string; type: string; factor: string | null; confirmed_at: string | null; created_at: string;
   payload: Record<string, unknown>; communities: { name: string; families: number } | null;
 };
 
 /** Devuelve también si falta aplicar la migración de lesson_sends (para avisarlo en el panel). */
 export async function problemasActivos(): Promise<{ problemas: ProblemaPanel[]; migracionPendiente: boolean }> {
   const { data, error } = await db().from("reports")
-    .select("community_id, factor, confirmed_at, created_at, payload, communities(name, families)")
+    .select("community_id, type, factor, confirmed_at, created_at, payload, communities(name, families)")
     .eq("status", "confirmado");
   if (error) throw new Error(error.message);
   const filas: FilaReporteProblema[] = ((data ?? []) as unknown as Fila[]).map((r) => ({
     community_id: r.community_id, comunidad: r.communities?.name ?? "—", familiasComunidad: r.communities?.families ?? 0,
     factor: r.factor, confirmed_at: r.confirmed_at, created_at: r.created_at,
-    familias: (r.payload?.familias_afectadas as number | null) ?? null, dias: (r.payload?.dias_sin_recurso as number | null) ?? null,
+    familias: (r.payload?.familias_afectadas as number | null) ?? null, dias: diasSinRecursoHoy({ type: r.type, createdAt: new Date(r.created_at),
+      diasSinRecurso: (r.payload?.dias_sin_recurso as number | null) ?? null }, new Date()),
   }));
   const grupos = agruparProblemas(filas);
 
@@ -86,7 +88,8 @@ export async function enviarTarjetaProblema(factor: string, usuario: string) {
   const r = { enviados: 0, fallidos: 0, omitidosWeb: 0, comunidades: p.pendientes.length, errores: [] as string[] };
   for (const s of (subs ?? []) as { channel: Canal; channel_user_id: string; community_id: string }[]) {
     try {
-      await enviarPorCanal(s.channel, s.channel_user_id, salidas);
+      await enviarPorCanal(s.channel, s.channel_user_id, salidas,
+        { tipo: "recomendacion", variables: [p.etiqueta, p.tarjeta.titulo], botones: [`tar:${p.tarjeta.id}`, "baja"] });
       r.enviados++;
       porComunidad.set(s.community_id, (porComunidad.get(s.community_id) ?? 0) + 1);
     } catch (e) {

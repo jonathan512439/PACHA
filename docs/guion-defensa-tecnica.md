@@ -83,7 +83,7 @@
 
 ### 4.1 Aviso oficial → alerta aprobada (sin pronosticar nada)
 1. **Detección:**
-   - **cada 30 minutos**, GitHub Actions llama a `/api/boletin/buscar` (protegido con `CRON_SECRET`); Vercel también lo llama una vez al día;
+   - **cada 30 minutos**, Supabase (`pg_cron`) llama a `/api/boletin/buscar` (protegido con `CRON_SECRET`); Vercel también lo llama una vez al día, y GitHub Actions queda de respaldo;
    - también está el botón «Buscar boletín ahora» del panel.
 2. Esa ruta lee la página de boletines del Senamhi, toma el **ALTIPLANO** más reciente y descarga el PDF.
 3. **Lectura del PDF:** Gemini devuelve `AvisoGemini`: zona, período, fenómeno, nivel de riesgo y **citas literales**.
@@ -153,7 +153,7 @@ Las alertas de color del Senamhi se publican en una aplicación sin acceso públ
 | Tecnología | Por qué la elegimos | Alternativas y por qué no |
 |---|---|---|
 | **Next.js 16 (App Router, TypeScript)** | Un solo proyecto para web pública, API, webhooks, cron y panel. Server Components (rápido en celulares modestos), Server Actions (panel sin API aparte), `after()` para webhooks. TypeScript de punta a punta con los contratos | **Django/Laravel + SPA:** dos proyectos y dos lenguajes. **Express suelto:** habría que armar a mano lo que Next ya trae. **SvelteKit/Remix:** válidos, pero el equipo domina React |
-| **Vercel** | Despliegue en cada push, HTTPS, cron incluido, sin servidores que mantener, costo cero para empezar | **VPS propio:** hay que administrarlo y asegurarlo. **Railway/Render:** similares, pero Vercel es nativo de Next. *Límite conocido:* en el plan gratis el cron corre una vez por día; por eso la revisión cada 30 minutos la hace GitHub Actions |
+| **Vercel** | Despliegue en cada push, HTTPS, cron incluido, sin servidores que mantener, costo cero para empezar | **VPS propio:** hay que administrarlo y asegurarlo. **Railway/Render:** similares, pero Vercel es nativo de Next. *Límite conocido:* en el plan gratis el cron corre una vez por día; por eso la revisión cada 30 minutos la hace Supabase (`pg_cron`); GitHub Actions no garantiza los horarios |
 | **Supabase (Postgres + Storage)** | **Postgres de verdad:** relaciones (reporte → entrega → confirmación), restricciones y SQL. Storage en el mismo lugar. Región São Paulo (la más cercana a Bolivia). Gratis para empezar. **Postgres estándar: se puede migrar a cualquier servidor** | **Firebase:** NoSQL, sin restricciones relacionales, más difícil de auditar. **Postgres propio:** más trabajo de operación. **No usamos Supabase Auth:** las comunidades nunca inician sesión; solo unos pocos técnicos, y para eso basta una sesión propia simple y segura |
 | **Gemini (`@google/genai`)**: `flash-lite` para leer y entender, `flash-tts` para voz | **Un solo proveedor** que lee el **PDF** directamente, **transcribe audio OGG/Opus sin convertir**, devuelve **JSON con esquema obligatorio** y genera **voz en español**. Barato y rápido (el boletín se lee en ~4 s) | **Whisper + GPT:** dos proveedores y conversión de audio. **ElevenLabs:** otro proveedor solo para voz. **Modelo local:** sin GPU en el servidor y peor calidad en español del Altiplano |
 | **Zod v4** | Un solo esquema da los **tipos** de TypeScript, la **validación** en tiempo de ejecución y el **JSON Schema** que se le pasa a Gemini. El contrato no puede desalinearse | **Tipos a mano + validación aparte:** se desincronizan |

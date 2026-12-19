@@ -93,9 +93,11 @@ export const AvisoGemini = z.object({
   temp_minima_c: z.number().nullable(),             // mínima de la zona/estación, no de toda la macrorregión
   // Orden importante: primero las citas LITERALES y después el nivel (el modelo genera en este orden).
   cita_evento: z.string().max(200).nullable(),      // LITERAL del boletín
-  cita_riesgo: z.string().max(200).nullable(),      // LITERAL: la frase del riesgo de HELADA
-  // Riesgo de HELADA según Gemini. El código NO lo usa si puede leerlo de cita_riesgo (ver riesgoDesdeCita).
-  riesgo_helada: z.enum(RIESGOS).nullable(),
+  cita_riesgo: z.string().max(200).nullable(),      // LITERAL: la frase del riesgo de ESE fenómeno
+  // Riesgo del fenómeno según Gemini. El código NO lo usa si puede leerlo de cita_riesgo (ver riesgoDesdeCita).
+  riesgo: z.enum(RIESGOS).nullable().default(null),
+  // Nombre anterior a la v0.5 (solo helada). Se conserva para leer los boletines ya guardados.
+  riesgo_helada: z.enum(RIESGOS).nullable().default(null),
   nivel_senamhi: z.enum(["amarillo", "naranja", "rojo"]).nullable(),
   confianza: z.number().min(0).max(1),
 });
@@ -108,28 +110,60 @@ export const UMBRAL_CONFIANZA_AVISO = 0.7;
 export type DecisionAlerta = { alertar: boolean; motivo: string; riesgo: Riesgo | null };
 export type Riesgo = (typeof RIESGOS)[number];
 
+/** Máximo de las citas literales que se guardan y se muestran. */
+export const CITA_MAX = 200;
+
 /**
- * Lee el nivel de riesgo de HELADA desde la cita LITERAL del boletín (la que ve la técnica junto al PDF).
- * "Riesgo MEDIO por helada…" -> "medio" · "Riesgo MEDIO A ALTO por helada…" -> "alto" (valor superior).
- * Devuelve null si la cita no habla de helada o no trae un nivel reconocible.
- * Motivo (prueba del sáb 21/11): Gemini citó bien "Riesgo MEDIO por helada tardía" pero devolvió
- * riesgo_helada = "alto", tomado de la fila del viento. La cita es verificable; el campo suelto, no.
+ * Recorta una cita literal en la última palabra completa y lo marca con "…". No cambia nada más.
+ * Motivo (7/12/2026): una cita de más de 200 caracteres hacía fallar la lectura del boletín entero.
  */
-export function riesgoDesdeCita(cita: string | null): Riesgo | null {
-  if (!cita || !/helad/i.test(cita)) return null;
-  const m = cita.match(/riesgo\s+(bajo|medio|alto)(?:\s+a\s+(bajo|medio|alto))?/i);
+export function recortarCita(cita: string | null, max = CITA_MAX): string | null {
+  const t = cita?.replace(/\s+/g, " ").trim();
+  if (!t) return null;
+  if (t.length <= max) return t;
+  const corte = t.lastIndexOf(" ", max - 1);
+  return `${t.slice(0, corte > 0 ? corte : max - 1).replace(/[\s,;:•]+$/, "")}…`;
+}
+
+/** Palabras que prueban que la cita de riesgo habla de ESE fenómeno y no de otra fila de la tabla. */
+const HABLA_DE: Record<Amenaza, RegExp> = {
+  helada: /helad/i,
+  nevada: /nevad|nieve/i,
+  sequia: /sequ[ií]a|d[ée]ficit|h[íi]dric|estr[ée]s|humedad|marchit|lluvia/i,
+};
+
+/**
+ * Lee el nivel de riesgo desde la cita LITERAL del boletín (la que ve la técnica junto al PDF).
+ * "Riesgo MEDIO por helada…" -> "medio" · "Riesgo MEDIO A ALTO por helada…" -> "alto" (valor superior).
+ * Desde diciembre de 2026 la celda empieza con el nivel: "MEDIO - ALTO • Marchitez…" -> "alto".
+ * Sin la palabra "riesgo" solo vale en mayúsculas y al inicio: "bajo vigor" no es un nivel.
+ * Devuelve null si la cita no habla del fenómeno o no trae un nivel reconocible.
+ * Motivo (prueba del sáb 21/11): Gemini citó bien "Riesgo MEDIO por helada tardía" pero devolvió el
+ * nivel "alto", tomado de la fila del viento. La cita es verificable; el campo suelto, no.
+ */
+export function riesgoDesdeCita(cita: string | null, fenomeno: AvisoGemini["fenomeno"] = "helada"): Riesgo | null {
+  if (!cita || fenomeno === "ninguno" || !HABLA_DE[fenomeno].test(cita)) return null;
+  const m = cita.match(/riesgo:?\s+(bajo|medio|alto)(?:\s*(?:\ba\b|[-–/])\s*(bajo|medio|alto))?\b/i)
+    ?? cita.match(/^[\s"“•]*(BAJO|MEDIO|ALTO)(?:\s*(?:\bA\b|[-–/])\s*(BAJO|MEDIO|ALTO))?(?![\p{L}])/u);
   if (!m) return null;
   return (m[2] ?? m[1]).toLowerCase() as Riesgo;
 }
 
-/** El CÓDIGO decide si se prepara una alerta; Gemini solo extrae. Siempre pasa por aprobación humana. */
+const NOMBRE_AMENAZA: Record<Amenaza, string> = { helada: "helada", nevada: "nevada", sequia: "sequía" };
+
+/**
+ * El CÓDIGO decide si se prepara una alerta; Gemini solo extrae. Siempre pasa por aprobación humana.
+ * v0.5: el riesgo medio o alto vale para CUALQUIER fenómeno (antes, solo helada: el boletín del 14–23 dic
+ * 2026 daba riesgo MEDIO - ALTO por déficit hídrico en Oruro y salió "sin alerta").
+ */
 export function decidirAlerta(a: AvisoGemini): DecisionAlerta {
   // El riesgo sale de la CITA literal; el campo de Gemini solo es respaldo si la cita no trae nivel.
-  const deCita = riesgoDesdeCita(a.cita_riesgo);
-  const riesgo = deCita ?? a.riesgo_helada;
-  const nota = deCita && a.riesgo_helada && deCita !== a.riesgo_helada
-    ? ` (Gemini indicó "${a.riesgo_helada}", pero la cita dice "${deCita}": se usa la cita.)`
-    : !deCita && a.riesgo_helada ? " (nivel tomado del campo de Gemini: comprobar en el PDF.)" : "";
+  const deCita = riesgoDesdeCita(a.cita_riesgo, a.fenomeno);
+  const deGemini = a.riesgo ?? (a.fenomeno === "helada" ? a.riesgo_helada : null);
+  const riesgo = deCita ?? deGemini;
+  const nota = deCita && deGemini && deCita !== deGemini
+    ? ` (Gemini indicó "${deGemini}", pero la cita dice "${deCita}": se usa la cita.)`
+    : !deCita && deGemini ? " (nivel tomado del campo de Gemini: comprobar en el PDF.)" : "";
   const no = (motivo: string): DecisionAlerta => ({ alertar: false, motivo, riesgo });
   const si = (motivo: string): DecisionAlerta => ({ alertar: true, motivo: motivo + nota, riesgo });
 
@@ -138,7 +172,7 @@ export function decidirAlerta(a: AvisoGemini): DecisionAlerta {
   if (a.fenomeno === "ninguno") return no("El boletín no indica helada, nevada ni sequía para la zona.");
   if (!a.cita_evento) return no("Falta la cita textual del evento: sin cita no hay alerta.");
   if (a.nivel_senamhi) return si(`El Senamhi emitió nivel ${a.nivel_senamhi}.`);
-  if (a.fenomeno === "helada" && (riesgo === "medio" || riesgo === "alto")) return si(`El boletín asigna riesgo ${riesgo} de helada.`);
+  if (riesgo === "medio" || riesgo === "alto") return si(`El boletín asigna riesgo ${riesgo} de ${NOMBRE_AMENAZA[a.fenomeno]}.`);
   if (a.fenomeno === "helada" && riesgo === null && a.temp_minima_c !== null && a.temp_minima_c <= UMBRAL_HELADA_DEMO_C)
     return si(`Sin nivel de riesgo en el boletín; mínima ${a.temp_minima_c} °C ≤ umbral de demo ${UMBRAL_HELADA_DEMO_C} °C.`);
   return no("El riesgo indicado no llega a medio y no hay nivel del Senamhi.");

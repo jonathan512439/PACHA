@@ -26,7 +26,7 @@ El sistema sigue un ciclo de cuatro pasos.
 
 ### 1. El aviso oficial se convierte en una alerta (y una persona la aprueba)
 
-- **Revisión automática.** Todos los días, a las 07:00 de Bolivia, Vercel revisa la página del Senamhi. Una tarea de GitHub Actions repite la revisión cada 30 minutos. Si aparece un boletín nuevo del Altiplano, se descarga el PDF y se guarda una copia.
+- **Revisión automática.** Todos los días, a las 07:00 de Bolivia, Vercel revisa la página del Senamhi. Supabase repite la revisión cada 30 minutos (hay que activarla una vez: `contratos/migraciones/2026-12-18_v0.5.sql`, parte 4) y una tarea de GitHub Actions queda de respaldo. El panel muestra cuándo fue la última revisión y avisa si dejó de funcionar. Si aparece un boletín nuevo del Altiplano, se descarga el PDF y se guarda una copia.
 - **Lectura del boletín.** Gemini lee el PDF y devuelve datos estructurados: la zona, el periodo, el nivel de riesgo y **las frases literales** del boletín que lo dicen, de hasta 200 caracteres cada una. Si falta la cita literal, no hay alerta.
 - **La decisión la toma el código, no la IA.** Hay alerta cuando el boletín asigna riesgo medio o alto de helada, o cuando el Senamhi da un nivel naranja o rojo. El color de la alerta siempre es el que pone el Senamhi.
 - **Revisión humana.** La alerta queda en borrador. En el panel, la técnica del municipio ve cada dato junto a la frase del boletín de la que sale, y el mensaje tal como se va a enviar. Recién cuando ella la **aprueba** se puede **enviar**.
@@ -137,7 +137,7 @@ El bot acepta hasta 10 mensajes cada 10 minutos por persona.
 | `/fuentes` | Boletines del Senamhi usados y documentos de las tarjetas |
 | `/entregas` | Registro público de entregas y su confirmación |
 | `/resumen` | Informe imprimible para autoridades y prensa |
-| `/suscribirse` | Código QR para suscribirse por Telegram |
+| `/suscribirse` | Códigos QR para suscribirse por Telegram y, si hay número público, por WhatsApp |
 | `/probar` | El bot en el navegador |
 
 El sitio no muestra nombres, teléfonos ni los audios de las personas. Los audios de los reportes solo se escuchan dentro del panel.
@@ -182,7 +182,7 @@ El bot es una sola función, `procesarMensaje(canal, usuario, entrada)`, que dev
 | Validación | Zod 4 |
 | Canales | Telegram Bot API; WhatsApp por la Cloud API de Meta (o whapi.cloud en la demo); chat web |
 | Mapa | Leaflet con OpenStreetMap |
-| Revisión periódica | Vercel Cron (diario) y GitHub Actions (cada 30 minutos) |
+| Revisión periódica | Supabase `pg_cron` (cada 30 minutos), Vercel Cron (diario) y GitHub Actions (respaldo, sin horario garantizado) |
 | Pruebas | Vitest, ejecutado por GitHub Actions con cada cambio |
 
 La explicación completa (patrones, flujos de punta a punta, por qué cada tecnología y preguntas frecuentes) está en [`docs/guion-defensa-tecnica.md`](docs/guion-defensa-tecnica.md).
@@ -302,7 +302,8 @@ El proyecto se despliega en Vercel desde la rama `main`.
 
 - Configura en Vercel las variables obligatorias y las del canal que uses.
 - El cron diario ya está definido en [`vercel.json`](vercel.json).
-- Para la revisión cada 30 minutos, agrega en GitHub el secreto `CRON_SECRET` con el mismo valor que en Vercel. El flujo está en `.github/workflows/`.
+- Para la revisión cada 30 minutos, aplica la parte 4 de `contratos/migraciones/2026-12-18_v0.5.sql` en Supabase.
+- Para la revisión de respaldo, agrega en GitHub el secreto `CRON_SECRET` con el mismo valor que en Vercel. El flujo está en `.github/workflows/`.
 - **Webhooks de los bots:**
   - Telegram: `/api/webhooks/telegram`
   - WhatsApp con Meta: `/api/webhooks/whatsapp`
@@ -317,7 +318,7 @@ Preferimos decirlos antes de que alguien los encuentre:
 - **WhatsApp.** Con el número de prueba de Meta, el bot solo llega a 5 números registrados. Fuera de la ventana de 24 horas desde el último mensaje de la persona, Meta exige plantillas aprobadas. Para la demo, WhatsApp funciona a través de whapi.cloud.
 - **Alertas de color.** Las alertas de color del Senamhi están en una aplicación sin acceso público, así que no se leen solas: se cargan a mano como comunicado.
 - **Voz sintética.** En el plan gratuito, Gemini permite pocas llamadas de voz por día. Los audios de las tarjetas se generan una vez y se guardan.
-- **Volumen de envío.** Las alertas se envían una tras otra dentro de una función. Alcanza para cientos de personas, no para decenas de miles; para eso haría falta una cola de envíos.
+- **Volumen de envío.** Las alertas se envían en grupos de ocho dentro de una función. Alcanza para cientos de personas, no para decenas de miles; para eso haría falta una cola de envíos.
 - **Bloqueo de intentos de login.** Se guarda en memoria y no se comparte entre servidores.
 - **Idioma.** Por ahora todo está en español. El quechua y el aymara esperan a tener hablantes que validen la traducción.
 - **Tarjeta de nevada «durante».** No existe porque no encontramos una fuente oficial que pudiéramos leer, y no la vamos a rellenar.
