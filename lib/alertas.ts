@@ -1,9 +1,11 @@
 import "server-only";
-import { AvisoGemini, construirMensajeAlerta, guionAudioAlerta, type Canal, type SalidaBot } from "@/contratos/tipos";
+import { AvisoGemini, construirMensajeAlerta, guionAudioAlerta, rangoFechas, type Amenaza, type Canal } from "@/contratos/tipos";
 import { sintetizarVoz } from "@/lib/gemini";
 import { db } from "@/lib/supabase";
 import { esComunicadoManual, mensajeDeAlerta } from "@/lib/boletin";
 import { CanalSinEnvio, enviarPorCanal } from "@/lib/canales/enviar";
+import type { EnvioPlantilla } from "@/lib/canales/plantillas";
+import { salidasDeAlerta } from "@/lib/alerta-salidas";
 
 /*
  * Ciclo de una alerta: borrador -> aprobada (una persona) -> enviada. También: descartada.
@@ -17,11 +19,12 @@ export class ErrorAlerta extends Error {
 type Alerta = {
   id: string; status: string; station_id: string; message_text: string; lesson_id: string | null;
   audio_ogg_path: string | null; audio_mp3_path: string | null; bulletin_id: string;
+  hazard: Amenaza; zona: string | null; valid_from: string; valid_to: string; cita_evento: string;
 };
 
 async function leerAlerta(id: string): Promise<Alerta> {
   const { data, error } = await db().from("alerts")
-    .select("id, status, station_id, message_text, lesson_id, audio_ogg_path, audio_mp3_path, bulletin_id").eq("id", id).maybeSingle();
+    .select("id, status, station_id, message_text, lesson_id, audio_ogg_path, audio_mp3_path, bulletin_id, hazard, zona, valid_from, valid_to, cita_evento").eq("id", id).maybeSingle();
   if (error) throw new Error(error.message);
   if (!data) throw new ErrorAlerta("La alerta no existe", 404);
   return data as Alerta;
@@ -85,7 +88,22 @@ export async function descartarAlerta(id: string) {
   return { id, status: "descartada" };
 }
 
-const urlAudio = (ruta: string) => db().storage.from("audios").getPublicUrl(ruta).data.publicUrl;
+const NOMBRE: Record<Amenaza, string> = { helada: "helada", nevada: "nevada", sequia: "sequía" };
+
+/** Aviso corto para WhatsApp cuando la persona no escribió en las últimas 24 h; el botón trae la alerta completa. */
+export function plantillaDeAlerta(a: Pick<Alerta, "id" | "hazard" | "zona" | "valid_from" | "valid_to" | "cita_evento">, esEjemplo: boolean): EnvioPlantilla {
+  return {
+    tipo: "aviso",
+    variables: [
+      `${NOMBRE[a.hazard]}${esEjemplo ? " (SIMULACRO, no es una emergencia real)" : ""}`,
+      a.zona ?? "tu zona", rangoFechas(a.valid_from, a.valid_to), a.cita_evento,
+    ],
+    botones: [`alerta:${a.id}`, "baja"],
+  };
+}
+
+/** Personas a las que se envía a la vez: rápido para cientos y lejos del límite de WhatsApp (80 mensajes por segundo). */
+const EN_PARALELO = 8;
 
 /**
  * Enviar a los suscriptores activos de las comunidades de la estación de la alerta.
@@ -103,30 +121,29 @@ export async function enviarAlerta(id: string) {
   const { data: previos } = await db().from("alert_deliveries").select("subscriber_id").eq("alert_id", id).eq("status", "enviado");
   const yaEnviados = new Set((previos ?? []).map((p) => p.subscriber_id as string));
 
-  const salidas: SalidaBot[] = [{ tipo: "texto", texto: a.message_text }];
-  // Para mensajería, OGG/Opus si existe (audio pregenerado del demo); si no, el MP3 generado al aprobar:
-  // WhatsApp (audio/mpeg) y Telegram (sendVoice) también aceptan MP3.
-  const audioMensajeria = a.audio_ogg_path ?? a.audio_mp3_path;
-  if (audioMensajeria) {
-    salidas.push({ tipo: "audio", oggUrl: urlAudio(audioMensajeria), ...(a.audio_mp3_path ? { mp3Url: urlAudio(a.audio_mp3_path) } : {}) });
-  }
+  const { data: b } = await db().from("bulletins").select("is_example").eq("id", a.bulletin_id).maybeSingle();
+  const salidas = salidasDeAlerta(a);
+  const plantilla = plantillaDeAlerta(a, b?.is_example === true);
 
   const r = { enviados: 0, fallidos: 0, omitidosWeb: 0, yaEnviados: yaEnviados.size, errores: [] as string[] };
-  for (const s of (subs ?? []) as { id: string; channel: Canal; channel_user_id: string }[]) {
-    if (yaEnviados.has(s.id)) continue;
-    let status: "enviado" | "fallido" = "enviado", detalle: string | null = null;
+  type Persona = { id: string; channel: Canal; channel_user_id: string };
+  const enviarUno = async (s: Persona) => {
+    let status: "enviado" | "fallido" = "enviado", detalle: string | null = null, mensajeId: string | null = null;
     try {
-      await enviarPorCanal(s.channel, s.channel_user_id, salidas);
+      mensajeId = await enviarPorCanal(s.channel, s.channel_user_id, salidas, plantilla);
     } catch (e) {
-      if (e instanceof CanalSinEnvio) { r.omitidosWeb++; continue; }
+      if (e instanceof CanalSinEnvio) { r.omitidosWeb++; return; }
       status = "fallido"; detalle = String(e).slice(0, 500);
     }
-    await db().from("alert_deliveries").upsert(
-      { alert_id: id, subscriber_id: s.id, channel: s.channel, status, error: detalle, sent_at: new Date().toISOString() },
-      { onConflict: "alert_id,subscriber_id" },
-    );
+    const fila = { alert_id: id, subscriber_id: s.id, channel: s.channel, status, error: detalle, sent_at: new Date().toISOString() };
+    const guardar = (f: Record<string, unknown>) => db().from("alert_deliveries").upsert(f, { onConflict: "alert_id,subscriber_id" });
+    let g = await guardar(mensajeId ? { ...fila, provider_message_id: mensajeId, delivered_at: null, read_at: null } : fila);
+    if (g.error && mensajeId) g = await guardar(fila); // sin la migración 2026-12-18 no existen esas columnas
+    if (g.error) console.error("alert_deliveries", g.error.message);
     if (status === "enviado") r.enviados++; else { r.fallidos++; if (detalle) r.errores.push(detalle); }
-  }
+  };
+  const pendientes = ((subs ?? []) as unknown as Persona[]).filter((s) => !yaEnviados.has(s.id));
+  for (let i = 0; i < pendientes.length; i += EN_PARALELO) await Promise.all(pendientes.slice(i, i + EN_PARALELO).map(enviarUno));
   await db().from("alerts").update({ status: "enviada", sent_at: new Date().toISOString() }).eq("id", id);
   return { id, status: "enviada", ...r };
 }

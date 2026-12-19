@@ -65,10 +65,10 @@ export async function registrarEntrega(e: NuevaEntrega, usuario: string) {
   return { id, photo_path, notificados };
 }
 
+const cantidad = (kind: string, quantity: number) =>
+  kind === "cisterna" ? `${quantity} ${quantity === 1 ? "cisterna" : "cisternas"} de agua` : `${quantity} kg de forraje`;
 const texto = (kind: string, quantity: number, comunidad: string) =>
-  kind === "cisterna"
-    ? `Se registró la entrega de ${quantity} ${quantity === 1 ? "cisterna" : "cisternas"} de agua para ${comunidad}. ¿Llegó?`
-    : `Se registró la entrega de ${quantity} kg de forraje para ${comunidad}. ¿Llegó?`;
+  `Se registró la entrega de ${cantidad(kind, quantity)} para ${comunidad}. ¿Llegó?`;
 
 /**
  * Pregunta "¿Llegó?" con botones. Destinatario: quien hizo el reporte; si la entrega no viene de un reporte,
@@ -99,7 +99,9 @@ export async function notificarEntrega(deliveryId: string): Promise<number> {
       await enviarPorCanal(s.channel, s.channel_user_id, [{
         tipo: "botones", texto: texto(d.kind as string, Number(d.quantity), comunidad),
         botones: [{ id: `ent_si:${d.id}`, titulo: "✅ Llegó" }, { id: `ent_no:${d.id}`, titulo: "❌ No llegó" }],
-      }]);
+      }], {
+        tipo: "entrega", variables: [comunidad, cantidad(d.kind as string, Number(d.quantity))], botones: [`ent_si:${d.id}`, `ent_no:${d.id}`],
+      });
       enviados++;
     } catch (e) {
       if (!(e instanceof CanalSinEnvio)) console.error("notificarEntrega", s.channel, e);

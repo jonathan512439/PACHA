@@ -156,8 +156,12 @@ create table alert_deliveries (
   status        text not null check (status in ('enviado','fallido')),
   error         text,
   sent_at       timestamptz not null default now(),
+  provider_message_id text,                      -- id de WhatsApp: con él llegan los estados de entrega (v0.5)
+  delivered_at  timestamptz,                     -- WhatsApp informó que llegó al teléfono
+  read_at       timestamptz,
   unique (alert_id, subscriber_id)
 );
+create index on alert_deliveries (provider_message_id) where provider_message_id is not null;
 
 -- ---------------------------------------------------------------------------
 -- Reportes comunitarios, prioridad y entregas
@@ -208,6 +212,15 @@ create table lesson_sends (
   sent_at       timestamptz not null default now()
 );
 
+-- v0.5: última revisión automática (la página del Senamhi). La escribe lib/latido.ts y la muestra el panel.
+create table heartbeats (
+  name       text primary key,
+  last_at    timestamptz not null default now(),
+  ok         boolean not null,
+  detail     text,
+  last_ok_at timestamptz
+);
+
 -- ---------------------------------------------------------------------------
 -- Índices
 -- ---------------------------------------------------------------------------
@@ -232,6 +245,7 @@ alter table alert_deliveries enable row level security;
 alter table reports          enable row level security;
 alter table deliveries       enable row level security;
 alter table lesson_sends     enable row level security;
+alter table heartbeats       enable row level security;
 
 -- ---------------------------------------------------------------------------
 -- Permisos: SOLO service_role (el servidor) lee y escribe. anon/authenticated no reciben permisos de datos.

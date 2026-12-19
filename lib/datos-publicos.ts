@@ -3,7 +3,7 @@ import { db } from "@/lib/supabase";
 import { tarjetaParaAlerta, type Amenaza } from "@/contratos/tipos";
 import { obtenerTarjeta } from "@/lib/tarjetas";
 import { permitirBorrador, puedePublicarse } from "@/lib/tarjeta-publica";
-import { prioridadComunidad, type PrioridadComunidad, type ReporteParaPrioridad } from "@/contratos/prioridad";
+import { diasSinRecursoHoy, prioridadComunidad, prioridadReporte, type PrioridadComunidad, type ReporteParaPrioridad } from "@/contratos/prioridad";
 
 /*
  * Consultas para las páginas (públicas y del panel). NUNCA devuelve teléfonos ni datos de suscriptores.
@@ -15,10 +15,11 @@ export type ComunidadMapa = {
   is_example: boolean; is_test: boolean; prioridad: PrioridadComunidad;
 };
 
-type FilaReporte = { id: string; community_id: string; status: string; confirmed_at: string | null; created_at: string; payload: Record<string, unknown> };
+type FilaReporte = { id: string; community_id: string; type: string; status: string; confirmed_at: string | null; created_at: string; payload: Record<string, unknown> };
 
 const aParaPrioridad = (r: FilaReporte): ReporteParaPrioridad => ({
   id: r.id,
+  type: r.type,
   status: r.status as ReporteParaPrioridad["status"],
   confirmedAt: r.confirmed_at ? new Date(r.confirmed_at) : null,
   createdAt: new Date(r.created_at),
@@ -31,7 +32,7 @@ const aParaPrioridad = (r: FilaReporte): ReporteParaPrioridad => ({
 export async function comunidadesConPrioridad(): Promise<ComunidadMapa[]> {
   const [{ data: coms, error: e1 }, { data: reps, error: e2 }] = await Promise.all([
     db().from("communities").select("id, name, municipio, lat, lon, families, animals, is_example, is_test"),
-    db().from("reports").select("id, community_id, status, confirmed_at, created_at, payload").eq("status", "confirmado"),
+    db().from("reports").select("id, community_id, type, status, confirmed_at, created_at, payload").eq("status", "confirmado"),
   ]);
   if (e1 || e2) throw new Error((e1 ?? e2)!.message);
   const porComunidad = new Map<string, FilaReporte[]>();
@@ -127,38 +128,77 @@ export type ReportePanel = {
   id: string; status: string; type: string; transcript: string | null; confidence: number | null; factor: string | null;
   priority_score: number | null; created_at: string; community_id: string; comunidad: string; media_path: string | null;
   payload: Record<string, unknown>; audioUrl: string | null; canal: string | null; esEjemplo: boolean;
+  /** Días sin agua o forraje HOY (los que dijo + los que pasaron). */
+  diasHoy: number | null;
+  /** La comunidad respondió que una entrega de este reporte no llegó y el reporte sigue abierto. */
+  noLlego: boolean;
 };
 
-/** panel: reportes con transcripción y audio (URL firmada de 10 min: el bucket 'reportes' es privado). */
+/**
+ * panel: reportes con transcripción y audio (URL firmada de 10 min: el bucket 'reportes' es privado).
+ * La prioridad de los confirmados se recalcula AHORA (igual que en el mapa). Orden: primero las entregas que
+ * no llegaron, luego por prioridad; los demás estados, del más reciente al más antiguo.
+ */
 export async function reportesPanel(): Promise<ReportePanel[]> {
   const { data, error } = await db().from("reports")
-    .select("id, status, type, transcript, confidence, factor, priority_score, created_at, community_id, media_path, payload, communities(name), subscribers(channel)")
+    .select("id, status, type, transcript, confidence, factor, priority_score, confirmed_at, created_at, community_id, media_path, payload, communities(name, families, animals), subscribers(channel), deliveries(confirmed_by_community)")
     .order("created_at", { ascending: false }).limit(100);
   if (error) throw new Error(error.message);
   const rutas = (data ?? []).map((r) => r.media_path as string | null).filter((x): x is string => !!x);
   const firmadas = rutas.length ? (await db().storage.from("reportes").createSignedUrls(rutas, 600)).data ?? [] : [];
   const url = new Map(firmadas.map((f) => [f.path, f.signedUrl]));
+  const ahora = new Date();
   return (data ?? []).map((r) => ({
     ...(r as unknown as ReportePanel),
+    ...calcular(r as unknown as FilaPanel, ahora),
     comunidad: (r.communities as unknown as { name: string } | null)?.name ?? "—",
     canal: (r.subscribers as unknown as { channel: string } | null)?.channel ?? null,
     audioUrl: r.media_path ? url.get(r.media_path as string) ?? null : null,
     esEjemplo: (r.payload as Record<string, unknown>)?.ejemplo === true,
-  }));
+  })).sort(ordenPanel);
+}
+
+/** Confirmados primero (no llegó la entrega, luego prioridad); los demás conservan el orden por fecha. */
+function ordenPanel(a: ReportePanel, b: ReportePanel): number {
+  const grupo = (r: ReportePanel) => (r.status === "confirmado" ? 0 : 1);
+  if (grupo(a) !== grupo(b) || grupo(a) === 1) return grupo(a) - grupo(b);
+  return Number(b.noLlego) - Number(a.noLlego) || (b.priority_score ?? 0) - (a.priority_score ?? 0);
+}
+
+type FilaPanel = FilaReporte & {
+  priority_score: number | null; communities: { families: number; animals: number } | null; deliveries: { confirmed_by_community: boolean | null }[] | null;
+};
+function calcular(r: FilaPanel, ahora: Date): Pick<ReportePanel, "diasHoy" | "noLlego" | "priority_score"> {
+  const datos = aParaPrioridad(r);
+  const abierto = ["revisar", "por_confirmar", "confirmado"].includes(r.status);
+  return {
+    diasHoy: abierto ? diasSinRecursoHoy(datos, ahora) : datos.diasSinRecurso,
+    noLlego: r.status === "confirmado" && (r.deliveries ?? []).some((d) => d.confirmed_by_community === false),
+    priority_score: r.status === "confirmado" && r.communities ? prioridadReporte(datos, r.communities, ahora).score : r.priority_score,
+  };
+}
+
+/** panel: el último boletín decenal con error (se reintenta solo), o null si el más reciente se leyó bien. */
+export async function boletinConError(): Promise<{ error: string | null; cuando: string } | null> {
+  const { data, error } = await db().from("bulletins").select("status, error, processed_at, created_at, pdf_path")
+    .not("source_url", "is", null).not("pdf_path", "like", "manual-texto/%").order("created_at", { ascending: false }).limit(1).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data?.status === "error" ? { error: data.error as string | null, cuando: (data.processed_at ?? data.created_at) as string } : null;
 }
 
 export type AlertaPanel = AlertaPublica & {
   status: string; decision_reason: string; approved_by: string | null; approved_at: string | null; created_at: string;
   min_temp_c: number | null; senamhi_level: string | null;
   boletin: { source_url: string | null; pdfUrl: string | null; extracted: Record<string, unknown> | null } | null;
-  envios: { enviado: number; fallido: number };
+  /** `entregado` y `leido`: lo que informa WhatsApp (Telegram no lo informa). */
+  envios: { enviado: number; fallido: number; entregado: number; leido: number };
   /** Estado ACTUAL de la tarjeta de la regla (no el guardado al crear la alerta): decide si se puede aprobar. */
   tarjeta: { id: string; lista: boolean; estado: string };
 };
 
 export async function alertasPanel(): Promise<AlertaPanel[]> {
   const { data, error } = await db().from("alerts")
-    .select("*, bulletins(source_url, pdf_path, extracted), alert_deliveries(status)")
+    .select("*, bulletins(source_url, pdf_path, extracted), alert_deliveries(*)")
     .order("created_at", { ascending: false }).limit(20);
   if (error) throw new Error(error.message);
   const permitir = permitirBorrador();
@@ -170,8 +210,11 @@ export async function alertasPanel(): Promise<AlertaPanel[]> {
   }
   return (data ?? []).map((a) => {
     const b = a.bulletins as { source_url: string | null; pdf_path: string; extracted: Record<string, unknown> | null } | null;
-    const envios = ((a.alert_deliveries ?? []) as { status: string }[]).reduce(
-      (acc, d) => ({ ...acc, [d.status]: (acc[d.status as "enviado" | "fallido"] ?? 0) + 1 }), { enviado: 0, fallido: 0 });
+    const filas = (a.alert_deliveries ?? []) as { status: string; delivered_at?: string | null; read_at?: string | null }[];
+    const envios = {
+      enviado: filas.filter((d) => d.status === "enviado").length, fallido: filas.filter((d) => d.status === "fallido").length,
+      entregado: filas.filter((d) => d.delivered_at).length, leido: filas.filter((d) => d.read_at).length,
+    };
     return {
       ...(a as unknown as AlertaPanel),
       boletin: b ? { source_url: b.source_url, extracted: b.extracted,

@@ -17,6 +17,7 @@ import { interpretarMensaje, GeminiNoDisponible } from "@/lib/gemini";
 import { tarjetasEnviables, salidaTarjeta } from "@/lib/tarjetas";
 import * as D from "@/lib/bot/datos";
 import * as T from "@/lib/bot/textos";
+import { salidasDeAlertaPorId } from "@/lib/alerta-salidas";
 import { comunidadesConPrioridad } from "@/lib/datos-publicos";
 import { urlApp } from "@/lib/url";
 
@@ -27,10 +28,11 @@ import { urlApp } from "@/lib/url";
  * o textos fijos. Gemini solo interpreta el mensaje (lib/gemini.ts).
  *
  * Ids de botón (≤ 64 caracteres, límite de Telegram):
- *   optin:si | optin:no | com:<uuid>
+ *   optin:si | optin:no | com:<uuid> | comp:<página>
  *   menu:<agua|animales|cultivos> | menu:<op>:<antes|ahora>
  *   rep_si:<uuid> | rep_no:<uuid> | rep_com:mia | rep_com:<uuid>
  *   ent_si:<uuid> | ent_no:<uuid> | misrep
+ *   alerta:<uuid> | tar:<id de tarjeta> | baja   (botones de las plantillas de WhatsApp)
  */
 
 type Salida = SalidaBot;
@@ -56,7 +58,10 @@ async function enrutar(e: EntradaBot, s: D.Suscriptor, ctx: D.Contexto): Promise
   const t = e.texto ? T.normalizar(e.texto) : "";
 
   // BAJA funciona en cualquier momento.
-  if (t === "baja") return { respuestas: [texto(MENSAJES.baja)], cambios: { activo: false, estado: "baja" } };
+  if (t === "baja" || e.botonId === "baja") return { respuestas: [texto(MENSAJES.baja)], cambios: { activo: false, estado: "baja" } };
+
+  // Siempre hay una salida hacia una persona (lo exige la política de WhatsApp para los bots).
+  if (PIDE_PERSONA.has(t)) return { respuestas: [texto(T.hablarConPersona(process.env.CONTACTO_MUNICIPIO?.trim()))] };
 
   // ---- Registro --------------------------------------------------------
   if (s.estado === "nuevo" || s.estado === "rechazado") return preguntarOptin();
@@ -72,8 +77,11 @@ async function enrutar(e: EntradaBot, s: D.Suscriptor, ctx: D.Contexto): Promise
     return preguntarOptin();
   }
   if (s.estado === "esperando_comunidad" || !s.community_id) {
-    const elegida = await elegirComunidad(e);
-    if (!elegida) return { ...(await listaComunidades()), cambios: { estado: "esperando_comunidad" } };
+    const { elegida, parecidas } = await elegirComunidad(e);
+    if (!elegida) {
+      const pagina = e.botonId?.startsWith("comp:") ? Number(e.botonId.slice(5)) || 0 : 0;
+      return { ...(await listaComunidades(pagina, parecidas)), cambios: { estado: "esperando_comunidad" } };
+    }
     return { respuestas: [texto(T.registrado(elegida.name))], cambios: { community_id: elegida.id, estado: "listo", activo: true } };
   }
 
@@ -100,24 +108,36 @@ function audioBienvenida(): Salida[] {
   return [{ tipo: "audio", oggUrl: D.urlPublica("audios", "bienvenida.ogg"), mp3Url: D.urlPublica("audios", "bienvenida.mp3") }];
 }
 
-async function listaComunidades(): Promise<Resultado> {
-  const cs = await D.comunidades();
+/** Las listas de WhatsApp tienen 10 filas: con más comunidades van 9 por página y la última fila es "Ver más". */
+const FILAS_LISTA = 10;
+async function listaComunidades(pagina = 0, parecidas: D.Comunidad[] = []): Promise<Resultado> {
+  const cs = parecidas.length ? parecidas : await D.comunidades();
   if (cs.length === 0) return { respuestas: [texto(T.SIN_COMUNIDADES)] };
-  return {
-    respuestas: [{
-      tipo: "lista", texto: T.ELIGE_COMUNIDAD, boton: "Ver comunidades",
-      filas: cs.map((c) => ({ id: `com:${c.id}`, titulo: T.recortar(c.name, 24) })),
-    }],
-  };
+  const varias = cs.length > FILAS_LISTA;
+  const porPagina = varias ? FILAS_LISTA - 1 : FILAS_LISTA;
+  const paginas = Math.ceil(cs.length / porPagina);
+  const p = pagina >= 0 && pagina < paginas ? pagina : 0;
+  const filas = cs.slice(p * porPagina, (p + 1) * porPagina).map((c) => ({ id: `com:${c.id}`, titulo: T.recortar(c.name, 24) }));
+  // Una búsqueda por nombre con demasiados resultados no se pagina: se puede escribir el nombre completo.
+  if (varias && !parecidas.length) filas.push({ id: `comp:${(p + 1) % paginas}`, titulo: p + 1 < paginas ? "Ver más comunidades" : "Volver al inicio" });
+  return { respuestas: [{ tipo: "lista", texto: varias ? T.ELIGE_O_ESCRIBE_COMUNIDAD : T.ELIGE_COMUNIDAD, boton: "Ver comunidades", filas }] };
 }
 
-/** Por botón de la lista, o escribiendo el nombre (canales sin listas o personas que escriben). */
-async function elegirComunidad(e: EntradaBot): Promise<D.Comunidad | null> {
-  if (e.botonId?.startsWith("com:")) return D.comunidad(e.botonId.slice(4));
-  if (!e.texto) return null;
+/**
+ * Por botón de la lista, o escribiendo el nombre (canales sin listas o personas que escriben).
+ * Si lo escrito coincide con varias ("pampa"), no se adivina: se devuelven para que la persona elija.
+ * Solo cuenta el inicio de una palabra: "hola" no es "Thola Pampa".
+ */
+async function elegirComunidad(e: EntradaBot): Promise<{ elegida: D.Comunidad | null; parecidas: D.Comunidad[] }> {
+  const ninguna = { elegida: null, parecidas: [] };
+  if (e.botonId?.startsWith("com:")) return { elegida: await D.comunidad(e.botonId.slice(4)), parecidas: [] };
+  if (!e.texto) return ninguna;
   const t = T.normalizar(e.texto);
-  if (t.length < 3) return null;
-  return (await D.comunidades()).find((c) => T.normalizar(c.name) === t || T.normalizar(c.name).includes(t)) ?? null;
+  if (t.length < 3) return ninguna;
+  const todas = await D.comunidades();
+  const exactas = todas.filter((c) => T.normalizar(c.name) === t);
+  const parecidas = exactas.length ? exactas : todas.filter((c) => ` ${T.normalizar(c.name)}`.includes(` ${t}`));
+  return parecidas.length === 1 ? { elegida: parecidas[0], parecidas: [] } : { elegida: null, parecidas };
 }
 
 /**
@@ -180,8 +200,18 @@ async function manejarBoton(id: string, s: D.Suscriptor, ctx: D.Contexto): Promi
   if (accion === "misrep") return { respuestas: await misReportes(s) };
 
   if (accion === "ent_si" || accion === "ent_no") {
-    const ok = await D.confirmarEntrega(valor, s.community_id!, accion === "ent_si");
-    return { respuestas: [texto(!ok ? T.ENTREGA_YA : accion === "ent_si" ? T.ENTREGA_GRACIAS : T.ENTREGA_NO_LLEGO)] };
+    const { ok, reabierto } = await D.confirmarEntrega(valor, s.community_id!, accion === "ent_si");
+    return { respuestas: [texto(!ok ? T.ENTREGA_YA : accion === "ent_si" ? T.ENTREGA_GRACIAS : reabierto ? T.ENTREGA_NO_LLEGO_REABIERTO : T.ENTREGA_NO_LLEGO)] };
+  }
+
+  if (accion === "alerta") {
+    const salidas = await salidasDeAlertaPorId(valor);
+    return { respuestas: salidas ?? [texto(T.ALERTA_YA_NO_ESTA), await menuTemas()] };
+  }
+
+  if (accion === "tar") {
+    const tarjetas = await tarjetasPorIds([valor]);
+    return { respuestas: tarjetas.length ? tarjetas : [texto(T.MENU_SIN_TARJETAS)] };
   }
 
   return { respuestas: [await menuTemas()] };
@@ -299,6 +329,7 @@ async function confirmarReporte(r: D.Reporte): Promise<Resultado> {
 
 /* ---------------------------------------------------------------------- */
 // "Mi reporte": sin IA y sin gastar el límite de mensajes.
+const PIDE_PERSONA = new Set(["persona", "ayuda", "hablar con una persona", "quiero hablar con una persona", "tecnico", "contacto"]);
 const PIDE_ESTADO = new Set(["estado", "mi reporte", "mis reportes", "ver mi reporte", "como va mi reporte"]);
 
 async function misReportes(s: D.Suscriptor): Promise<Salida[]> {

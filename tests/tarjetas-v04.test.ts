@@ -119,7 +119,7 @@ describe("presentación v0.4", () => {
     const aviso: AvisoGemini = {
       encontrado: true, zona: "Altiplano Central", estacion: "Oruro-Ciudad",
       periodo_inicio: "2026-11-14", periodo_fin: "2026-11-23", fenomeno: "sequia", temp_minima_c: null,
-      cita_evento: "Cita de prueba.", cita_riesgo: null, riesgo_helada: null, nivel_senamhi: null, confianza: 0.9,
+      cita_evento: "Cita de prueba.", cita_riesgo: null, riesgo: null, riesgo_helada: null, nivel_senamhi: null, confianza: 0.9,
     };
     const texto = construirMensajeAlerta({ aviso, tarjeta: Tarjeta.parse(v04), boletinEsEjemplo: false });
     expect(texto).toContain("5) Paso cinco de prueba.");

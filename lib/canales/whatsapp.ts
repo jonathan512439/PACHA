@@ -3,11 +3,13 @@ import { db } from "@/lib/supabase";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { MENSAJES, type EntradaBot, type SalidaBot } from "@/contratos/tipos";
 import { procesarMensaje } from "@/lib/bot/procesar";
+import { cuerpoPlantilla, type EnvioPlantilla } from "@/lib/canales/plantillas";
 
 /*
  * Adaptador de WhatsApp Cloud API. Traduce el webhook -> EntradaBot y SalidaBot[] -> mensajes de Graph API.
  * La lógica del bot vive en procesarMensaje: aquí solo hay formato de canal.
  * Las respuestas van DENTRO de la ventana de 24 h (la persona acaba de escribir), así que no necesitan plantilla.
+ * Lo que inicia el sistema (alertas, "¿llegó?") usa una plantilla aprobada si la ventana está cerrada (plantillas.ts).
  * Sin WHATSAPP_TOKEN en desarrollo, las llamadas se escriben en la consola en vez de enviarse.
  */
 
@@ -22,7 +24,10 @@ const AUDIO_LARGO = "El audio es muy largo. Mándame uno de menos de un minuto, 
 
 // ---- Tipos mínimos del webhook ---------------------------------------------
 type MensajeWA = {
-  from: string; id: string; type: string;
+  /** Teléfono. Meta puede omitirlo si la persona usa un nombre de usuario: entonces solo llega from_user_id. */
+  from?: string;
+  from_user_id?: string; // BSUID, p. ej. "BO.1349120865530274"
+  id: string; type: string;
   text?: { body: string };
   audio?: { id: string; mime_type?: string; voice?: boolean };
   interactive?: { type: "button_reply" | "list_reply"; button_reply?: { id: string }; list_reply?: { id: string } };
@@ -37,14 +42,36 @@ export type WebhookWA = {
   entry?: { changes?: { field?: string; value?: { metadata?: { phone_number_id?: string }; messages?: MensajeWA[]; statuses?: EstadoWA[] } }[] }[];
 };
 
+/** Estados de entrega del número propio: sent, delivered, read y failed. */
+export function estadosDelWebhook(w: WebhookWA): EstadoWA[] {
+  if (w.object !== "whatsapp_business_account") return [];
+  const numero = env("WHATSAPP_PHONE_NUMBER_ID");
+  return (w.entry ?? []).flatMap((e) => e.changes ?? [])
+    .filter((c) => c.field === "messages" && (!numero || c.value?.metadata?.phone_number_id === numero))
+    .flatMap((c) => c.value?.statuses ?? []);
+}
+
+/**
+ * Anota en alert_deliveries si la alerta llegó al teléfono, se leyó o falló (se busca por el id del mensaje).
+ * Un fallo la deja en "fallido": así el botón "Reintentar fallidos" del panel la vuelve a enviar.
+ * Sin la migración 2026-12-18 no existen las columnas: la base devuelve error y no se anota nada.
+ */
+export async function registrarEstadoAlerta(s: EstadoWA): Promise<void> {
+  if (!s.id) return;
+  const cuando = s.timestamp ? new Date(Number(s.timestamp) * 1000).toISOString() : new Date().toISOString();
+  const marcar = (cambios: Record<string, unknown>) => db().from("alert_deliveries").update(cambios).eq("provider_message_id", s.id);
+  if (s.status === "failed") {
+    const e = s.errors?.[0];
+    await marcar({ status: "fallido", error: `WhatsApp ${e?.code ?? ""} ${e?.error_data?.details ?? e?.title ?? ""}`.trim().slice(0, 500) });
+  }
+  if (s.status === "read") await marcar({ read_at: cuando }).is("read_at", null);
+  // Si se leyó, llegó (el aviso "delivered" puede no venir o venir después).
+  if (s.status === "delivered" || s.status === "read") await marcar({ delivered_at: cuando }).is("delivered_at", null);
+}
+
 /** Estados "failed" del payload (Meta aceptó el mensaje pero no lo entregó): sin esto el motivo se perdía. */
 export function fallosDelWebhook(w: WebhookWA): EstadoWA[] {
-  if (w.object !== "whatsapp_business_account") return [];
-  const propio = env("WHATSAPP_PHONE_NUMBER_ID");
-  return (w.entry ?? []).flatMap((e) => e.changes ?? [])
-    .filter((c) => c.field === "messages" && (!propio || c.value?.metadata?.phone_number_id === propio))
-    .flatMap((c) => c.value?.statuses ?? [])
-    .filter((s) => s.status === "failed");
+  return estadosDelWebhook(w).filter((s) => s.status === "failed");
 }
 
 /** Guarda el último fallo de entrega en el contexto de la persona (y en el log), para diagnosticar sin acceso a Vercel. */
@@ -110,8 +137,14 @@ async function descargarMedia(mediaId: string): Promise<{ bytes: Buffer; mime: s
 }
 class AudioLargo extends Error {}
 
-const enviarA = (para: string, cuerpo: Record<string, unknown>) =>
-  graph(`${env("WHATSAPP_PHONE_NUMBER_ID")}/messages`, { messaging_product: "whatsapp", recipient_type: "individual", to: para, ...cuerpo });
+/** Teléfono -> `to`. Identificador de usuario de WhatsApp (BSUID, "BO.123…") -> `recipient`. */
+const destino = (para: string) => (/^[A-Z]{2}\./.test(para) ? { recipient: para } : { to: para });
+
+/** Devuelve el id del mensaje (wamid), con el que después llegan los estados de entrega. */
+async function enviarA(para: string, cuerpo: Record<string, unknown>): Promise<string | null> {
+  const r = await graph(`${env("WHATSAPP_PHONE_NUMBER_ID")}/messages`, { messaging_product: "whatsapp", recipient_type: "individual", ...destino(para), ...cuerpo });
+  return (r as { messages?: { id?: string }[] } | null)?.messages?.[0]?.id ?? null;
+}
 
 // ---- Webhook -> EntradaBot ---------------------------------------------------
 /** Extrae los mensajes del payload, solo del número configurado (ignora estados de entrega y otros números). */
@@ -123,8 +156,27 @@ export function mensajesDelWebhook(w: WebhookWA): MensajeWA[] {
     .flatMap((c) => c.value?.messages ?? []);
 }
 
-async function traducir(m: MensajeWA): Promise<{ entrada?: EntradaBot; respuestaDirecta?: string }> {
-  const base = { canal: "whatsapp" as const, usuarioId: m.from, mensajeId: `wa:${m.id}` };
+/**
+ * Con qué id conoce el bot a esta persona. Normalmente, su teléfono. Si Meta lo omite, se busca a quien ya
+ * escribió antes con ese BSUID (guardado en su contexto); si es nueva, se registra con el BSUID.
+ */
+async function identificar(m: MensajeWA): Promise<string | null> {
+  if (m.from) return m.from;
+  if (!m.from_user_id) return null;
+  const { data } = await db().from("subscribers").select("channel_user_id").eq("channel", "whatsapp").eq("contexto->>bsuid", m.from_user_id).limit(1).maybeSingle();
+  return (data?.channel_user_id as string | undefined) ?? m.from_user_id;
+}
+
+/** Guarda el BSUID junto al teléfono, para reconocer a la persona si un día Meta deja de mandar el teléfono. */
+async function recordarBsuid(m: MensajeWA): Promise<void> {
+  if (!m.from || !m.from_user_id) return;
+  const { data } = await db().from("subscribers").select("id, contexto").eq("channel", "whatsapp").eq("channel_user_id", m.from).maybeSingle();
+  const contexto = (data?.contexto ?? {}) as Record<string, unknown>;
+  if (data && contexto.bsuid !== m.from_user_id) await db().from("subscribers").update({ contexto: { ...contexto, bsuid: m.from_user_id } }).eq("id", data.id);
+}
+
+async function traducir(m: MensajeWA, usuarioId: string): Promise<{ entrada?: EntradaBot; respuestaDirecta?: string }> {
+  const base = { canal: "whatsapp" as const, usuarioId, mensajeId: `wa:${m.id}` };
   if (m.type === "text" && m.text?.body) return { entrada: { ...base, tipo: "texto", texto: m.text.body.slice(0, 1000) } };
   if (m.type === "interactive") {
     const id = m.interactive?.button_reply?.id ?? m.interactive?.list_reply?.id;
@@ -158,63 +210,79 @@ export function textoTarjeta(t: Extract<SalidaBot, { tipo: "tarjeta" }>): string
   ].join("\n");
 }
 
-async function enviar(para: string, s: SalidaBot): Promise<void> {
+/** Envía una salida y devuelve el id de su primer mensaje. */
+async function enviar(para: string, s: SalidaBot): Promise<string | null> {
   switch (s.tipo) {
     case "texto":
-      await enviarA(para, { type: "text", text: { body: s.texto, preview_url: false } });
-      return;
+      return enviarA(para, { type: "text", text: { body: s.texto, preview_url: false } });
     case "botones":
-      await enviarA(para, { type: "interactive", interactive: {
+      return enviarA(para, { type: "interactive", interactive: {
         type: "button", body: { text: s.texto },
         action: { buttons: s.botones.map((b) => ({ type: "reply", reply: { id: b.id, title: b.titulo } })) },
       } });
-      return;
     case "lista":
-      await enviarA(para, { type: "interactive", interactive: {
+      return enviarA(para, { type: "interactive", interactive: {
         type: "list", body: { text: s.texto },
         action: { button: s.boton, sections: [{ title: "Opciones", rows: s.filas.map((f) => ({ id: f.id, title: f.titulo, ...(f.descripcion ? { description: f.descripcion } : {}) })) }] },
       } });
-      return;
     case "audio":
       // Sin el indicador de nota de voz: llega como audio (ícono de música). Se reproduce igual.
-      await enviarA(para, { type: "audio", audio: { link: s.oggUrl } });
-      return;
+      return enviarA(para, { type: "audio", audio: { link: s.oggUrl } });
     case "tarjeta": {
       const texto = textoTarjeta(s);
-      if (s.imagenUrl && texto.length <= 1024) await enviarA(para, { type: "image", image: { link: s.imagenUrl, caption: texto } });
+      let id: string | null;
+      if (s.imagenUrl && texto.length <= 1024) id = await enviarA(para, { type: "image", image: { link: s.imagenUrl, caption: texto } });
       else {
         if (s.imagenUrl) await enviarA(para, { type: "image", image: { link: s.imagenUrl } });
-        await enviarA(para, { type: "text", text: { body: texto, preview_url: false } });
+        id = await enviarA(para, { type: "text", text: { body: texto, preview_url: false } });
       }
       const audio = s.audioOggUrl ?? s.audioMp3Url;
       if (audio) await enviarA(para, { type: "audio", audio: { link: audio } });
-      return;
+      return id;
     }
   }
 }
 
+/** Media hora de margen: un envío a muchas personas tarda, y la ventana puede cerrarse en el camino. */
+const VENTANA_MS = 23.5 * 3_600_000;
+
+/** ¿La persona escribió en las últimas 24 h? Si no se sabe, no: la plantilla se puede entregar siempre. */
+async function ventanaAbierta(para: string): Promise<boolean> {
+  const { data } = await db().from("subscribers").select("last_inbound_at").eq("channel", "whatsapp").eq("channel_user_id", para).maybeSingle();
+  const ultimo = data?.last_inbound_at as string | null | undefined;
+  return !!ultimo && Date.now() - new Date(ultimo).getTime() < VENTANA_MS;
+}
+
 /**
  * Envío iniciado por el sistema (alertas, "¿llegó?", aviso a la técnica). Lanza error si WhatsApp falla.
- * Fuera de la ventana de 24 h WhatsApp lo rechaza (hace falta plantilla): por eso en el demo se escribe "ALERTA" antes.
+ * Con la ventana de 24 h cerrada manda la plantilla; el contenido completo llega cuando la persona toca el botón.
+ * (Meta acepta un mensaje libre fuera de la ventana y lo rechaza después, sin error aquí: 131047.)
+ * Devuelve el id del primer mensaje, para seguir su entrega.
  */
-export async function enviarSalidasWhatsApp(para: string, salidas: SalidaBot[]): Promise<void> {
-  for (const s of salidas) await enviar(para, s);
+export async function enviarSalidasWhatsApp(para: string, salidas: SalidaBot[], plantilla?: EnvioPlantilla): Promise<string | null> {
+  if (plantilla && !(await ventanaAbierta(para))) return enviarA(para, { type: "template", template: cuerpoPlantilla(plantilla) });
+  let primero: string | null = null;
+  for (const s of salidas) { const id = await enviar(para, s); primero ??= id; }
+  return primero;
 }
 
 // ---- Punto de entrada (se llama desde after() en el webhook) ---------------
 export async function manejarMensaje(m: MensajeWA): Promise<void> {
+  const usuario = await identificar(m).catch(() => m.from_user_id ?? null);
+  if (!usuario) return;
   try {
     // Marca como leído y muestra "escribiendo…" mientras se procesa (si falla, no importa).
     await graph(`${env("WHATSAPP_PHONE_NUMBER_ID")}/messages`, {
       messaging_product: "whatsapp", status: "read", message_id: m.id, typing_indicator: { type: "text" },
     }).catch(() => {});
-    const t = await traducir(m);
-    if (t.respuestaDirecta) return void (await enviarA(m.from, { type: "text", text: { body: t.respuestaDirecta } }));
+    const t = await traducir(m, usuario);
+    if (t.respuestaDirecta) return void (await enviarA(usuario, { type: "text", text: { body: t.respuestaDirecta } }));
     if (!t.entrada) return;
     const salidas = await procesarMensaje(t.entrada);
-    for (const s of salidas) await enviar(m.from, s); // en orden
+    for (const s of salidas) await enviar(usuario, s); // en orden
+    await recordarBsuid(m).catch((e) => console.warn("bsuid", e));
   } catch (e) {
     console.error("whatsapp", e);
-    await enviarA(m.from, { type: "text", text: { body: MENSAJES.error } }).catch(() => {});
+    await enviarA(usuario, { type: "text", text: { body: MENSAJES.error } }).catch(() => {});
   }
 }

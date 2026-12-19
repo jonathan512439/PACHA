@@ -229,6 +229,16 @@
 - Sin botones (en whapi son inestables): opciones numeradas; las del último mensaje se guardan en `subscribers.contexto.opcionesWA`.
 - whapi no firma los webhooks: se exige `WHAPI_WEBHOOK_SECRET` en la cabecera `x-pacha-clave` o en la URL. Prueba gratis: 5 chats al mes, 150 mensajes por día. Guía: `docs/instructivo-whapi.md`.
 
+## Correcciones antes del uso real (vie 18/12)
+- **Sequía sin alerta:** el boletín del 14–23 dic daba riesgo MEDIO - ALTO por déficit hídrico en el Altiplano Central y salía «sin alerta», porque el código solo miraba el riesgo de helada. Ahora vale el riesgo medio o alto de cualquier fenómeno. Cambia `contratos/tipos.ts` (v0.5).
+- **Boletín que no se reintentaba:** el 7/12 una cita de más de 200 caracteres hizo fallar la lectura y la siguiente revisión lo dio por visto. Ahora las citas se recortan y lo que falla se reintenta.
+- **PDF equivocado en el Senamhi:** el enlace de la 1.ª decena de diciembre lleva al boletín del 4 al 13 de **octubre**. Un PDF de un periodo ya terminado no prepara alerta: se avisa en el panel y se vuelve a mirar cada 6 h.
+- **Revisión cada 30 min:** GitHub Actions no la cumplía (mediana de 8,7 h entre corridas, máximo de 26,6 h). Pasa a Supabase (`pg_cron`). El panel muestra la última revisión y avisa si pasan 26 h sin una correcta.
+- **«No llegó»:** el reporte vuelve a la lista de prioridades. Antes quedaba como atendido.
+- **Prioridad:** los días sin agua o forraje siguen contando. Wila Qullu pasa de 64 a 77 puntos.
+- **Registro:** escribir «hola» al elegir comunidad registraba a la persona en «Thola Pampa». Ahora solo cuenta el inicio de una palabra, y si hay varias coincidencias se pregunta. Con más de 10 comunidades la lista va por páginas.
+- **WhatsApp real:** Cloud API oficial con plantillas de utilidad para escribir fuera de las 24 h, estados de entrega e identificador de usuario (BSUID). whapi queda solo para demostraciones. Guía: `docs/whatsapp-produccion.md`.
+
 ## Pendientes
 - ⚠️ **RECORDATORIO — tarjetas "para la demo" (sáb 21/11):** las 6 están en `verificada` por "Jhonatan", pero el cotejo lo hizo el agente de tarjetas, sin el PDF de CIPCA, y se cambiaron 4 pasos y 1 página. **Corregir y verificar a mano:** ver `docs/RECORDATORIO-tarjetas-demo.md`.
 - **Ilustraciones de las tarjetas** (A las está generando): se discuten cuando estén listas. Regla vigente: son decorativas, sin texto con consejos, y se marcan "Ilustración generada con IA".

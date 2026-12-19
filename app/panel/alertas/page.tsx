@@ -1,10 +1,11 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { connection } from "next/server";
-import { alertasPanel } from "@/lib/datos-publicos";
+import { alertasPanel, boletinConError } from "@/lib/datos-publicos";
 import { BotonAccion, FormAccion } from "@/components/panel/Acciones";
-import { aprobar, buscarBoletinAhora, crearComunicado, descartar, enviar, subirBoletin } from "../acciones";
+import { aprobar, buscarBoletinAhora, crearComunicado, descartar, enviar, releerBoletin, subirBoletin } from "../acciones";
 import { hoyBolivia, periodo } from "@/components/ui/formato";
+import { leerLatido, revisionAtrasada, HORAS_SIN_REVISION } from "@/lib/latido";
 import { CampoArchivo } from "@/components/ui/CampoArchivo";
 import { ChevronDown, FileUp } from "lucide-react";
 
@@ -22,9 +23,16 @@ export default function Alertas() {
         <p className="text-sm text-tinta-2">
           Busca el boletín agrometeorológico decenal más reciente del Altiplano. La IA solo extrae los datos y las citas;
           el código decide si corresponde alertar y la alerta queda en <b>borrador</b> hasta que una persona la aprueba.
-          (También se revisa solo cada 30 minutos.)
         </p>
-        <BotonAccion accion={buscarBoletinAhora}>Buscar boletín ahora</BotonAccion>
+        <Suspense fallback={<p className="text-sm text-tinta-2">Comprobando la última revisión…</p>}>
+          <Revision />
+        </Suspense>
+        <div className="flex flex-wrap items-start gap-3">
+          <BotonAccion accion={buscarBoletinAhora}>Buscar boletín ahora</BotonAccion>
+          <BotonAccion accion={releerBoletin} variante="secundario" confirmar="¿Volver a leer el último boletín? Si corresponde alertar, se crea una alerta en borrador.">
+            Volver a leer el último boletín
+          </BotonAccion>
+        </div>
         <details className="group rounded-lg border border-borde bg-superficie-2 text-sm open:bg-superficie">
           <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 font-semibold text-marca [&::-webkit-details-marker]:hidden">
             <FileUp aria-hidden="true" className="size-4" />
@@ -43,6 +51,40 @@ export default function Alertas() {
       <Suspense fallback={<p className="text-tinta-2">Cargando alertas…</p>}>
         <Lista />
       </Suspense>
+    </div>
+  );
+}
+
+const haceCuanto = (iso: string) => {
+  const min = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60_000));
+  return min < 1 ? "hace un momento" : min < 60 ? `hace ${min} min` : min < 2880 ? `hace ${Math.round(min / 60)} h` : `hace ${Math.round(min / 1440)} días`;
+};
+
+/** Cuándo se revisó el Senamhi por última vez, y un aviso si la revisión o la lectura fallaron. */
+async function Revision() {
+  await connection();
+  const [latido, fallo] = await Promise.all([leerLatido(), boletinConError()]);
+  const AVISO = "rounded-md border border-roja bg-roja-suave px-3 py-2 text-sm text-roja-tinta";
+  return (
+    <div className="space-y-2" role="status">
+      {fallo && (
+        <p className={AVISO}>
+          <b>El último boletín no se pudo leer</b> ({haceCuanto(fallo.cuando)}). Se vuelve a intentar en cada revisión. Si sigue así, ábrelo
+          en la página del Senamhi y carga el aviso a mano en «Comunicado de última hora».
+          {fallo.error && <span className="mt-1 block text-xs opacity-90">Detalle: {fallo.error.slice(0, 200)}</span>}
+        </p>
+      )}
+      {latido && revisionAtrasada(latido) && (
+        <p className={AVISO}>
+          <b>La revisión automática no está funcionando:</b> pasaron más de {HORAS_SIN_REVISION} horas sin una revisión correcta. Pulsa
+          «Buscar boletín ahora» y avisa a quien mantiene el sistema.
+        </p>
+      )}
+      <p className="text-sm text-tinta-2">
+        {latido
+          ? <>Última revisión automática o manual: <b>{haceCuanto(latido.ultima)}</b>{latido.ok ? "" : " (con error)"}.</>
+          : "Se revisa solo al menos una vez al día. Aún no hay registro de la última revisión."}
+      </p>
     </div>
   );
 }
@@ -95,7 +137,7 @@ async function Comunicado() {
 }
 
 const DATOS: [string, string][] = [
-  ["zona", "Zona"], ["fenomeno", "Fenómeno"], ["riesgo_helada", "Riesgo de helada"], ["temp_minima_c", "Mínima (°C)"],
+  ["zona", "Zona"], ["fenomeno", "Fenómeno"], ["riesgo", "Riesgo según el boletín"], ["riesgo_helada", "Riesgo de helada"], ["temp_minima_c", "Mínima (°C)"],
   ["periodo_inicio", "Desde"], ["periodo_fin", "Hasta"], ["nivel_senamhi", "Nivel Senamhi"], ["confianza", "Confianza de la extracción"],
 ];
 
@@ -154,7 +196,8 @@ async function Lista() {
               )}
               <p className="text-sm text-tinta-2 self-center">
                 {a.approved_by && <>Aprobada por <b>{a.approved_by}</b>. </>}
-                {a.status === "enviada" && <>Entregados: <b>{a.envios.enviado}</b> · fallidos: <b>{a.envios.fallido}</b></>}
+                {a.status === "enviada" && <>Enviados: <b>{a.envios.enviado}</b> · fallidos: <b>{a.envios.fallido}</b>
+                  {a.envios.entregado > 0 && <> · WhatsApp confirma <b>{a.envios.entregado}</b> entregados y <b>{a.envios.leido}</b> leídos</>}</>}
               </p>
             </div>
           </li>

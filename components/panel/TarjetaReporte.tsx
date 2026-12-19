@@ -44,6 +44,12 @@ export function TarjetaReporte({ r }: { r: ReportePanel }) {
               {tipo.texto}
             </span>
             {r.esEjemplo && <Insignia tipo="ejemplo" />}
+            {r.noLlego && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-roja bg-roja-suave px-2 py-0.5 text-xs font-semibold text-roja-tinta">
+                <TriangleAlert aria-hidden="true" className="size-3.5" />
+                La entrega anterior no llegó
+              </span>
+            )}
             {confianzaBaja && (
               <span className="inline-flex items-center gap-1 rounded-md border border-naranja bg-naranja-suave px-2 py-0.5 text-xs font-semibold text-naranja-tinta">
                 <TriangleAlert aria-hidden="true" className="size-3.5" />
@@ -77,7 +83,7 @@ export function TarjetaReporte({ r }: { r: ReportePanel }) {
       )}
 
       <dl className="grid grid-cols-3 gap-2 sm:max-w-md">
-        <Dato etiqueta="Días sin recurso" valor={p.dias_sin_recurso} />
+        <Dato etiqueta={abierto ? "Días sin recurso hoy" : "Días sin recurso"} valor={r.diasHoy} />
         <Dato etiqueta="Familias" valor={p.familias_afectadas} />
         <Dato etiqueta="Animales" valor={p.animales_afectados} />
       </dl>
@@ -108,7 +114,7 @@ export function TarjetaReporte({ r }: { r: ReportePanel }) {
             className="space-y-3 border-t border-borde p-3"
           >
             <div className="grid grid-cols-3 gap-3 sm:max-w-md">
-              {([["dias", "Días", p.dias_sin_recurso], ["familias", "Familias", p.familias_afectadas], ["animales", "Animales", p.animales_afectados]] as const).map(([n, t, v]) => (
+              {([["dias", "Días al reportar", p.dias_sin_recurso], ["familias", "Familias", p.familias_afectadas], ["animales", "Animales", p.animales_afectados]] as const).map(([n, t, v]) => (
                 <label key={n} className="block space-y-1.5 text-sm font-semibold text-tinta">
                   <span>{t}</span>
                   <input name={n} type="number" min="0" step="1" defaultValue={v ?? ""} className={CLASES_CONTROL} />

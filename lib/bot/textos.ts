@@ -8,12 +8,18 @@ export const BIENVENIDA =
 
 export const RECHAZO = "Está bien, no te mandaré avisos. Si cambias de opinión, escribe ALERTA.";
 export const ELIGE_COMUNIDAD = "¿De qué comunidad eres?";
+export const ELIGE_O_ESCRIBE_COMUNIDAD = "¿De qué comunidad eres? Búscala en la lista o escribe su nombre.";
+export const ALERTA_YA_NO_ESTA = "Ese aviso ya no está disponible. Aquí puedes ver qué hacer:";
+/** `contacto`: CONTACTO_MUNICIPIO, p. ej. "Unidad de Gestión de Riesgos, 5252525". */
+export const hablarConPersona = (contacto?: string) => contacto
+  ? `Para hablar con una persona: ${contacto}.`
+  : "Para hablar con una persona, acércate a la unidad de gestión de riesgos de tu municipio.";
 export const SIN_COMUNIDADES = "Todavía no hay comunidades cargadas. Intenta más tarde.";
 
 export const registrado = (comunidad: string) =>
   `Listo, quedaste registrado en ${comunidad}. Aquí te llegarán los avisos del Senamhi. ` +
   "Si tienes un problema, mándame un audio contando qué pasa. " +
-  "Escribe 0 para ver qué hacer. Para dejar de recibir avisos, escribe BAJA.";
+  "Escribe 0 para ver qué hacer. Para hablar con una persona, escribe PERSONA. Para dejar de recibir avisos, escribe BAJA.";
 
 export const REACTIVADO = "Listo, vuelves a recibir los avisos. Escribe 0 para ver qué hacer.";
 export const MENU = "¿Sobre qué quieres saber?\n(Para ver cómo va tu reporte, escribe ESTADO.)";
@@ -28,6 +34,8 @@ export const REPORTE_YA_RESUELTO = "Ese reporte ya fue respondido.";
 export const MIENTRAS_TANTO = "Mientras tanto, esto puede ayudar:";
 export const ENTREGA_GRACIAS = "Gracias por confirmar. Queda registrado en el tablero público de entregas.";
 export const ENTREGA_NO_LLEGO = "Gracias por avisar. Queda registrado públicamente que la entrega no llegó.";
+export const ENTREGA_NO_LLEGO_REABIERTO =
+  "Gracias por avisar. Tu pedido vuelve a la lista de prioridades y el municipio verá que la entrega no llegó.";
 export const ENTREGA_YA = "Esa entrega ya fue confirmada.";
 
 export const reporteConfirmado = (comunidad: string) =>

@@ -19,7 +19,8 @@
     "verificar:tarjeta": "tsx scripts/verificar-tarjeta.ts",
     "panel:usuario": "tsx scripts/panel-usuario.ts",
     "proponer:versiones": "tsx scripts/proponer-versiones.ts",
-    "tarjetas:bajar": "tsx scripts/bajar-tarjetas.ts"
+    "tarjetas:bajar": "tsx scripts/bajar-tarjetas.ts",
+    "whatsapp": "tsx scripts/whatsapp.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

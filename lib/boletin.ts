@@ -14,6 +14,8 @@ import { obtenerTarjeta } from "@/lib/tarjetas";
 import { permitirBorrador, puedePublicarse } from "@/lib/tarjeta-publica";
 import { contactoTecnica, enviarPorCanal } from "@/lib/canales/enviar";
 import { urlApp } from "@/lib/url";
+import { anotarLatido } from "@/lib/latido";
+import { hoyBolivia } from "@/components/ui/formato";
 export { urlApp };
 
 /*
@@ -135,24 +137,56 @@ export async function procesarBoletin(p: { pdf: Uint8Array; sourceUrl: string | 
   if (ins.error) return { estado: "error", boletinId: null, error: ins.error.message };
   const boletinId = ins.data.id as string;
 
-  let aviso: AvisoGemini, origen: string;
+  return leerYDecidir({ boletinId, pdf: p.pdf, sourceUrl: p.sourceUrl, clave: p.clave, esEjemplo: p.esEjemplo });
+}
+
+const PDF_VENCIDO = "El PDF publicado es de un periodo que ya terminó";
+class PdfVencido extends Error {}
+
+/** Una alerta en borrador, aprobada o enviada de ese boletín (las descartadas no cuentan). */
+async function tieneAlertaViva(boletinId: string): Promise<boolean> {
+  const { data, error } = await db().from("alerts").select("id").eq("bulletin_id", boletinId).neq("status", "descartada").limit(1);
+  if (error) throw new Error(error.message);
+  return (data ?? []).length > 0;
+}
+
+/**
+ * Lee el PDF, decide y crea la alerta sobre una fila que ya existe en `bulletins`.
+ * El boletín pasa a "procesado" SOLO al final: si algo falla en el camino queda en "error" y la próxima
+ * revisión lo vuelve a intentar (el 7/12/2026 un boletín se perdió porque nadie lo reintentaba).
+ */
+async function leerYDecidir(p: { boletinId: string; pdf: Uint8Array; sourceUrl: string | null; clave: string; esEjemplo: boolean }): Promise<ResultadoBoletin> {
+  const { boletinId } = p;
+  const actualizar = async (cambios: Record<string, unknown>) => {
+    const { error } = await db().from("bulletins").update({ processed_at: new Date().toISOString(), ...cambios }).eq("id", boletinId);
+    if (error) throw new Error(`Boletín: ${error.message}`);
+  };
   try {
-    const r = await extraerAviso(p.pdf);
-    aviso = r.datos; origen = r.origen;
+    const { datos: aviso, origen } = await extraerAviso(p.pdf);
+    // Pasó en diciembre de 2026: el enlace de la 1.ª decena de diciembre llevaba al boletín del 4 al 13 de OCTUBRE.
+    // Queda en "error" (el panel lo avisa) y se vuelve a leer cada tanto por si el Senamhi corrige el archivo.
+    if (!p.esEjemplo && aviso.periodo_fin && aviso.periodo_fin < hoyBolivia()) {
+      throw new PdfVencido(`${PDF_VENCIDO} (${rangoFechas(aviso.periodo_inicio ?? aviso.periodo_fin, aviso.periodo_fin)}).`);
+    }
+    const leido = { extracted: aviso, period_start: aviso.periodo_inicio, period_end: aviso.periodo_fin };
+    const listo = { ...leido, status: "procesado", error: null };
+    const decision = decidirAlerta(aviso);
+    if (!decision.alertar || aviso.fenomeno === "ninguno") {
+      await actualizar(listo);
+      return { estado: "sin_alerta", boletinId, decision, origen };
+    }
+    if (await tieneAlertaViva(boletinId)) { // un intento anterior alcanzó a crearla
+      await actualizar(listo);
+      return { estado: "sin_novedad", clave: p.clave };
+    }
+    const r = await crearAlertaDesdeAviso({ boletinId, aviso, decision, origen, esEjemplo: p.esEjemplo, sourceUrl: p.sourceUrl, clave: p.clave, avisarTecnica: true });
+    await actualizar(r.estado === "error" ? { ...leido, status: "error", error: r.error } : listo);
+    return r;
   } catch (e) {
-    const error = e instanceof GeminiNoDisponible ? e.message : String(e);
-    await db().from("bulletins").update({ status: "error", error }).eq("id", boletinId);
+    const error = e instanceof GeminiNoDisponible || e instanceof PdfVencido ? e.message : String(e);
+    await db().from("bulletins").update({ status: "error", error, processed_at: new Date().toISOString() }).eq("id", boletinId);
     return { estado: "error", boletinId, error };
   }
-
-  await db().from("bulletins").update({
-    status: "procesado", extracted: aviso, processed_at: new Date().toISOString(),
-    period_start: aviso.periodo_inicio, period_end: aviso.periodo_fin,
-  }).eq("id", boletinId);
-
-  const decision = decidirAlerta(aviso);
-  if (!decision.alertar || aviso.fenomeno === "ninguno") return { estado: "sin_alerta", boletinId, decision, origen };
-  return crearAlertaDesdeAviso({ boletinId, aviso, decision, origen, esEjemplo: p.esEjemplo, sourceUrl: p.sourceUrl, clave: p.clave, avisarTecnica: true });
 }
 
 /** Crea la alerta en BORRADOR para un aviso ya decidido (boletín o comunicado manual) y, si se pide, avisa a la técnica. */
@@ -195,7 +229,8 @@ async function crearAlertaDesdeAviso(p: {
     const periodo = aviso.periodo_inicio && aviso.periodo_fin ? rangoFechas(aviso.periodo_inicio, aviso.periodo_fin) : "sin fecha";
     try {
       await enviarPorCanal(tecnica.canal, tecnica.id, [{ tipo: "texto", texto:
-        `Nuevo boletín del Senamhi (${periodo}). ${decision.motivo}\nHay una alerta en borrador para revisar y aprobar: ${urlApp()}/panel/alertas` }]);
+        `Nuevo boletín del Senamhi (${periodo}). ${decision.motivo}\nHay una alerta en borrador para revisar y aprobar: ${urlApp()}/panel/alertas` }],
+        { tipo: "tecnica", variables: [periodo] });
       tecnicaNotificada = true;
     } catch (e) { console.error("aviso a la técnica", e); }
   }
@@ -235,12 +270,57 @@ export async function crearAlertaManual(c: ComunicadoManual, usuario: string): P
   });
 }
 
-/** Lo que hacen el cron y el botón "Buscar boletín ahora". */
-export async function buscarYProcesar(): Promise<ResultadoBoletin & { url?: string }> {
+/** Un boletín "descargado" hace más de esto quedó a medias (la función se cortó): se retoma. */
+const MINUTOS_A_MEDIAS = 10;
+/** Un PDF de un periodo viejo se vuelve a mirar cada 6 h, no en cada revisión. */
+const MINUTOS_PDF_VENCIDO = 360;
+
+/**
+ * Busca el boletín más reciente y lo lee si es nuevo, si falló o si quedó a medias.
+ * `releer`: lo lee otra vez aunque ya esté procesado, siempre que no tenga una alerta viva.
+ */
+async function revisar(releer: boolean): Promise<ResultadoBoletin & { url?: string }> {
   const ultimo = await ultimoBoletinPublicado();
   if (!ultimo) return { estado: "error", boletinId: null, error: "No se encontró ningún boletín ALTIPLANO en la página del Senamhi (¿cambió el formato?)" };
-  const { data: existente } = await db().from("bulletins").select("id").eq("source_url", ultimo.url).maybeSingle();
-  if (existente) return { estado: "sin_novedad", clave: ultimo.clave, url: ultimo.url };
-  const pdf = await descargarPdf(ultimo.url);
-  return { ...(await procesarBoletin({ pdf, sourceUrl: ultimo.url, clave: ultimo.clave, esEjemplo: false })), url: ultimo.url };
+  const { url, clave } = ultimo;
+  const sinNovedad = { estado: "sin_novedad", clave, url } as const;
+
+  const { data: existente, error } = await db().from("bulletins")
+    .select("id, status, error, is_example, processed_at, created_at").eq("source_url", url).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!existente) {
+    const pdf = await descargarPdf(url);
+    return { ...(await procesarBoletin({ pdf, sourceUrl: url, clave, esEjemplo: false })), url };
+  }
+
+  const boletinId = existente.id as string;
+  const marca = existente.processed_at as string | null;
+  const minutos = (Date.now() - new Date(marca ?? (existente.created_at as string)).getTime()) / 60_000;
+  const vencido = (existente.error as string | null)?.startsWith(PDF_VENCIDO);
+  const pendiente = existente.status === "error" ? !vencido || minutos > MINUTOS_PDF_VENCIDO
+    : existente.status === "descargado" && minutos > MINUTOS_A_MEDIAS;
+  const aPedido = releer && existente.status !== "descargado" && !(await tieneAlertaViva(boletinId));
+  if (!pendiente && !aPedido) return sinNovedad;
+
+  // Primero el PDF: si la descarga falla, la fila queda como estaba y se reintenta en la próxima revisión.
+  const pdf = await descargarPdf(url);
+  // Tomar la fila solo si nadie la tocó desde que se leyó (el cron y el botón pueden coincidir).
+  const tomar = db().from("bulletins").update({ status: "descargado", error: null, processed_at: new Date().toISOString() })
+    .eq("id", boletinId).eq("status", existente.status as string);
+  const tomada = await (marca ? tomar.eq("processed_at", marca) : tomar.is("processed_at", null)).select("id");
+  if (tomada.error) throw new Error(tomada.error.message);
+  if ((tomada.data ?? []).length === 0) return sinNovedad;
+  return { ...(await leerYDecidir({ boletinId, pdf, sourceUrl: url, clave, esEjemplo: existente.is_example === true })), url };
+}
+
+/** Lo que hacen el cron y el botón "Buscar boletín ahora" (o "Volver a leer"). Deja el latido para el panel. */
+export async function buscarYProcesar({ releer = false }: { releer?: boolean } = {}): Promise<ResultadoBoletin & { url?: string }> {
+  try {
+    const r = await revisar(releer);
+    await anotarLatido(r.estado !== "error", r.estado === "error" ? r.error : r.estado);
+    return r;
+  } catch (e) {
+    await anotarLatido(false, String(e));
+    throw e;
+  }
 }

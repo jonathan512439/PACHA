@@ -36,9 +36,10 @@ export function ComoSeCalcula() {
             </tbody>
           </table>
         </div>
+        <p>Los días sin agua o forraje siguen contando: son los que dijo la comunidad más los que pasaron desde que reportó.</p>
         <p>Si un dato falta, vale la mitad: no baja la prioridad de quien no supo decirlo. Si el reporte no trae familias o animales, se usa el dato de la comunidad.</p>
         <p>
-          La prioridad de una comunidad es la de su reporte confirmado más alto que aún no fue atendido. La preparación de la comunidad{" "}
+          La prioridad de una comunidad es la de su reporte confirmado más alto que aún no fue atendido. Si la comunidad responde que la entrega no llegó, su reporte vuelve a la lista. La preparación de la comunidad{" "}
           <b>nunca</b> entra en la fórmula.
         </p>
         <p className="text-tinta-2">Los pesos son una propuesta del equipo para el piloto y se ajustan con el municipio.</p>

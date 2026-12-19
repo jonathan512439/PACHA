@@ -1,5 +1,5 @@
 "use server";
-import { prioridad, urgencia } from "@/contratos/prioridad";
+import { prioridadReporte, urgencia } from "@/contratos/prioridad";
 import { ErrorAcceso, exigirAcceso } from "@/lib/acceso-panel";
 import type { Rol } from "@/lib/sesion";
 import { db } from "@/lib/supabase";
@@ -43,6 +43,14 @@ const describir = (r: Awaited<ReturnType<typeof buscarYProcesar>>): string => {
 
 export async function buscarBoletinAhora(): Promise<Resultado> {
   return ejecutar(async () => describir(await buscarYProcesar()), "admin");
+}
+
+/** Vuelve a leer el boletín más reciente aunque ya esté procesado (p. ej., tras mejorar la lectura). */
+export async function releerBoletin(): Promise<Resultado> {
+  return ejecutar(async () => {
+    const r = await buscarYProcesar({ releer: true });
+    return r.estado === "sin_novedad" ? "Ese boletín ya tiene una alerta: revísala abajo. Si la descartas, se puede volver a leer." : describir(r);
+  }, "admin");
 }
 
 export async function subirBoletin(form: FormData): Promise<Resultado> {
@@ -89,7 +97,7 @@ export async function aprobar(id: string): Promise<Resultado> {
 export async function enviar(id: string): Promise<Resultado> {
   return ejecutar(async () => {
     const r = await enviarAlerta(id);
-    return `Enviada: ${r.enviados} entregados, ${r.fallidos} fallidos${r.omitidosWeb ? `, ${r.omitidosWeb} del simulador web (no reciben envíos)` : ""}.${r.errores[0] ? ` Primer error: ${r.errores[0].slice(0, 120)}` : ""}`;
+    return `Enviada a ${r.enviados} ${r.enviados === 1 ? "persona" : "personas"}, ${r.fallidos} fallidos${r.omitidosWeb ? `, ${r.omitidosWeb} del simulador web (no reciben envíos)` : ""}.${r.errores[0] ? ` Primer error: ${r.errores[0].slice(0, 120)}` : ""}`;
   });
 }
 
@@ -97,10 +105,22 @@ export async function descartar(id: string): Promise<Resultado> {
   return ejecutar(async () => { await descartarAlerta(id); return "Alerta descartada."; });
 }
 
+/** Misma cuenta que el mapa y la lista del panel (contratos/prioridad.ts). */
+function calcularPrioridad(
+  r: { type: string; created_at: string; confirmed_at: string | null },
+  p: { dias_sin_recurso?: number | null; familias_afectadas?: number | null; animales_afectados?: number | null },
+  c: { families: number; animals: number } | null, ahora: Date,
+) {
+  return prioridadReporte({
+    id: "", type: r.type, status: "confirmado", createdAt: new Date(r.created_at), confirmedAt: r.confirmed_at ? new Date(r.confirmed_at) : null,
+    diasSinRecurso: p.dias_sin_recurso ?? null, familias: p.familias_afectadas ?? null, animales: p.animales_afectados ?? null,
+  }, c ?? { families: 0, animals: 0 }, ahora);
+}
+
 /** Confirma o descarta un reporte (los de "revisar" que dejó el bot por confianza baja, o cualquiera pendiente). */
 export async function decidirReporte(id: string, accion: "confirmar" | "descartar"): Promise<Resultado> {
   return ejecutar(async (u) => {
-    const { data: r, error } = await db().from("reports").select("id, status, payload, community_id, communities(families, animals)").eq("id", id).single();
+    const { data: r, error } = await db().from("reports").select("id, type, status, created_at, payload, community_id, communities(families, animals)").eq("id", id).single();
     if (error) throw new Error(error.message);
     if (!["revisar", "por_confirmar", "confirmado"].includes(r.status as string)) throw new Error(`El reporte está en "${r.status}"`);
     if (accion === "descartar") {
@@ -109,9 +129,10 @@ export async function decidirReporte(id: string, accion: "confirmar" | "descarta
     }
     const p = r.payload as Record<string, number | null>;
     const c = r.communities as unknown as { families: number; animals: number } | null;
-    const res = prioridad({ diasSinRecurso: p.dias_sin_recurso ?? null, familias: p.familias_afectadas ?? c?.families ?? null, animales: p.animales_afectados ?? c?.animals ?? null, horasDesdeReporte: 0 });
+    const ahora = new Date();
+    const res = calcularPrioridad({ type: r.type, created_at: r.created_at, confirmed_at: ahora.toISOString() }, p, c, ahora);
     await db().from("reports").update({
-      status: "confirmado", confirmed_at: new Date().toISOString(), updated_by: u,
+      status: "confirmado", confirmed_at: ahora.toISOString(), updated_by: u,
       priority_score: res.score, priority_breakdown: { ...res, urgencia: urgencia(res.score) },
     }).eq("id", id);
     return `Reporte confirmado (prioridad ${res.score}).`;
@@ -122,11 +143,11 @@ export async function decidirReporte(id: string, accion: "confirmar" | "descarta
 export async function corregirReporte(id: string, form: FormData): Promise<Resultado> {
   return ejecutar(async (u) => {
     const num = (k: string) => { const v = String(form.get(k) ?? "").trim(); if (v === "") return null; const n = Number(v); if (!Number.isInteger(n) || n < 0) throw new Error(`"${k}" debe ser un número entero`); return n; };
-    const { data: r, error } = await db().from("reports").select("payload, status, community_id, communities(families, animals)").eq("id", id).single();
+    const { data: r, error } = await db().from("reports").select("type, payload, status, confirmed_at, created_at, community_id, communities(families, animals)").eq("id", id).single();
     if (error) throw new Error(error.message);
     const payload = { ...(r.payload as Record<string, unknown>), dias_sin_recurso: num("dias"), familias_afectadas: num("familias"), animales_afectados: num("animales"), corregido_por: u };
     const c = r.communities as unknown as { families: number; animals: number } | null;
-    const res = prioridad({ diasSinRecurso: payload.dias_sin_recurso, familias: payload.familias_afectadas ?? c?.families ?? null, animales: payload.animales_afectados ?? c?.animals ?? null, horasDesdeReporte: 0 });
+    const res = calcularPrioridad({ type: r.type, created_at: r.created_at, confirmed_at: r.confirmed_at }, payload, c, new Date());
     await db().from("reports").update({ payload, updated_by: u, ...(r.status === "confirmado" ? { priority_score: res.score, priority_breakdown: { ...res, urgencia: urgencia(res.score) } } : {}) }).eq("id", id);
     return "Datos corregidos.";
   });
